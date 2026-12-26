@@ -197,19 +197,73 @@ if (!$process.WaitForExit(20000)) { throw 'Chrome ainda está aberto. Feche a ja
   } catch { throw new Error('Não foi possível fechar este perfil Chrome normalmente. Feche a janela e tente novamente.'); }
   snapshot = null;
 }
-export async function openProfile(profile, restart = false) {
-  if (await hasDebugProfile(profile)) {
-    const [page] = await findProfilePages(profile);
-    if (page) await bringPageToFront(page).catch(() => {});
-    else await launch(profile, true);
+async function waitForDebugEndpoint(profile) {
+  const deadline = Date.now() + 15000;
+  do {
+    const endpoint = await debugEndpoint(profile);
+    if (endpoint) return endpoint;
+    await new Promise(resolve => setTimeout(resolve, 700));
+  } while (Date.now() < deadline);
+  return null;
+}
+
+// Chrome forwards launch arguments to an existing profile. A forwarded launch
+// cannot enable DevTools, so verify the endpoint before reporting success.
+export async function openProfile(profile, restart = false, dependencies = {}) {
+  const endpointFor = dependencies.endpoint || debugEndpoint;
+  const waitForEndpoint = dependencies.wait || waitForDebugEndpoint;
+  const running = dependencies.running || isProfileRunning;
+  const close = dependencies.close || closeChromeProfile;
+  const start = dependencies.start || launch;
+  const pagesFor = dependencies.pages || findProfilePages;
+  const focus = dependencies.focus || bringPageToFront;
+  const create = dependencies.create || createGameTarget;
+  const existing = await endpointFor(profile);
+  if (existing) {
+    const [page] = await pagesFor(profile);
+    if (page) {
+      try { await focus(page); return { ok: true }; }
+      catch { /* Open a fresh game tab in the verified browser. */ }
+    }
+    await create(existing);
     return { ok: true };
   }
-  if (await isProfileRunning(profile)) {
+  const isRunning = await running(profile);
+  if (isRunning && !restart) return { requiresRestart: true };
+  if (restart && isRunning !== false) await close(profile);
+  await start(profile, true);
+  const ready = await waitForEndpoint(profile);
+  if (!ready) {
     if (!restart) return { requiresRestart: true };
-    await closeChromeProfile(profile);
+    throw new Error('Chrome abriu sem monitoramento. Feche todas as janelas deste perfil e tente novamente.');
   }
-  await launch(profile, true);
   return { ok: true };
+}
+
+function createGameTarget(endpoint) {
+  if (!Number.isInteger(endpoint?.port) || !endpoint.browserPath?.startsWith('/devtools/browser/'))
+    throw new Error('DevTools indisponível.');
+  return new Promise((resolve, reject) => {
+    const socket = new WebSocket(`ws://127.0.0.1:${endpoint.port}${endpoint.browserPath}`);
+    let done = false;
+    const timer = setTimeout(() => finish(new Error('DevTools indisponível.')), 5000);
+    function finish(error) {
+      if (done) return;
+      done = true; clearTimeout(timer); socket.close();
+      if (error) reject(error); else resolve();
+    }
+    socket.addEventListener('open', () => socket.send(JSON.stringify({
+      id: 1, method: 'Target.createTarget', params: { url: GAME_URL }
+    })));
+    socket.addEventListener('message', event => {
+      try {
+        const message = JSON.parse(event.data);
+        if (message.id === 1) finish(message.error ? new Error('Não foi possível abrir o jogo no Chrome.') : null);
+      } catch (error) { finish(error); }
+    });
+    socket.addEventListener('error', () => finish(new Error('DevTools indisponível.')));
+    socket.addEventListener('close', () => finish(new Error('DevTools encerrado.')));
+  });
 }
 
 function bringPageToFront(socketUrl) {

@@ -32,15 +32,19 @@ function live(node, read) {
 }
 function button(label, action, className = 'secondary') {
   const node = el('button', label, className); node.type = 'button';
-  node.onclick = () => run(action); return node;
+  node.onclick = async () => {
+    node.disabled = true;
+    if (label === 'Abrir Chrome') node.textContent = 'Abrindo…';
+    try { await run(action); }
+    finally { node.disabled = false; node.textContent = label; }
+  };
+  return node;
 }
-async function openBrowser(id, mode) {
-  const route = 'accounts/' + id + '/' + mode;
+async function openBrowser(id) {
+  const route = 'accounts/' + id + '/login';
   const result = await api(route, {});
   if (!result?.requiresRestart) return;
-  const message = mode === 'open'
-    ? 'Fechar este perfil Chrome normalmente e reabrir com monitoramento?'
-    : 'Fechar este perfil Chrome normalmente e reabrir para login manual?';
+  const message = 'Fechar este perfil Chrome normalmente e reabrir para login?';
   if (await ask(message)) await api(route, { restart: true });
 }
 function setting(account, title, key, description, warning = false) {
@@ -262,7 +266,7 @@ const actionLabels = {
   bestiary_lock: 'Bloqueio do avanço automático', bestiary_phase: 'Troca de fase do bestiário',
   bags_open: 'Abertura de bags', bags_skip: 'Pular animação', bags_equip: 'Equipar recomendados',
   bags_sell: 'Venda', bags_dismantle: 'Desmanche', settings: 'Configuração alterada',
-  open_browser: 'Abrir Chrome', login_browser: 'Abrir login'
+  open_browser: 'Abrir Chrome', login_browser: 'Abrir Chrome'
 };
 function phaseDuration(seconds) {
   if (typeof seconds !== 'number' || !Number.isFinite(seconds) || seconds <= 0) return 'Duração indisponível';
@@ -563,7 +567,8 @@ function renderWorkspace() {
     'connection-badge' + (account.identity?.connected ? ' connected' : ''));
   const headActions = el('div', null, 'head-actions');
   headActions.append(badge);
-  if (account.source !== 'discovered') headActions.append(button('Abrir Chrome', () => openBrowser(account.id, 'open'), ''));
+  if (account.source !== 'discovered') headActions.append(
+    button('Abrir Chrome', () => openBrowser(account.id), ''));
   headActions.append(button('Histórico', () => openHistory(account)));
   head.append(title, headActions); panel.append(head);
   const tabs = el('nav', null, 'workspace-tabs'); tabs.setAttribute('aria-label', 'Seções da conta');
@@ -630,7 +635,6 @@ function renderWorkspace() {
   } else {
     content.append(el('h3', 'Acesso e cadastro'), el('p', 'Abra o perfil Chrome ou gerencie o cadastro local.', 'section-help'));
     const actions = el('div', null, 'actions');
-    if (account.source !== 'discovered') actions.append(button('Login manual', () => openBrowser(account.id, 'login')));
     actions.append(button('Renomear', async () => {
       const name = await ask('Nome da conta', account.displayName);
       if (name !== null) await api('accounts/' + account.id + '/update', { displayName: name });

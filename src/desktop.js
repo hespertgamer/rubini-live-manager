@@ -77,7 +77,7 @@ if (!app.requestSingleInstanceLock()) {
     await window.loadFile(path.join(root, 'public/index.html'));
     monitor.start();
     if (process.argv.includes('--open-first') && store.accounts[0])
-      await monitor.open(store.accounts[0].id).catch(console.error);
+      await monitor.login(store.accounts[0].id).catch(console.error);
   }).catch((error) => { console.error(error); app.quit(); });
   app.on('before-quit', () => { monitor?.stop(); });
   app.on('window-all-closed', () => app.quit());
