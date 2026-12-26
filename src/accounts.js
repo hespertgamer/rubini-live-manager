@@ -115,6 +115,7 @@ export class AccountStore {
     if (typeof changes.bestiaryEnabled === 'boolean') account.bestiaryEnabled = changes.bestiaryEnabled;
     if ('bestiarySamples' in changes) account.bestiarySamples = changes.bestiarySamples;
     if (typeof changes.eventsEnabled === 'boolean') account.eventsEnabled = changes.eventsEnabled;
+    if (typeof changes.streamChestEnabled === 'boolean') account.streamChestEnabled = changes.streamChestEnabled;
     if (typeof changes.tierEnabled === 'boolean') account.tierEnabled = changes.tierEnabled;
     if ('tierSelections' in changes) account.tierSelections = changes.tierSelections;
     if (changes.resetTierAttempts === true) { account.tierAttempts = []; account.tierLegacyRechecked = []; }
@@ -133,6 +134,15 @@ export class AccountStore {
     if (attempts.length > 10000) attempts.shift();
     await this.save();
     return true;
+  }
+
+  async recordStreamChest(id, points) {
+    const account = this.get(id);
+    const totals = account.streamChestTotals ||= { collected: 0, points: 0, unconfirmed: 0 };
+    totals.collected++;
+    if (Number.isFinite(points) && points >= 0) totals.points += points;
+    else totals.unconfirmed++;
+    await this.save();
   }
 
   async releaseTierAttempt(id, key) {

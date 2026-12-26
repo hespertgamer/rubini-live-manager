@@ -64,6 +64,7 @@ export class BestiaryMonitor {
       for (const runs of Object.values(progress.samples)) if (runs.length > limit) runs.length = limit;
       applyBestiaryEvents(progress, snapshot.events || [], per, limit);
       const plan = planBestiary(progress, snapshot, limit);
+      if (plan.explore) progress.explorePhase = plan.phase;
       state.bestiary = { status: plan.status, episode: progress.episode,
         measured: Object.values(progress.samples).reduce((sum, runs) => sum + runs.length, 0),
         report: bestiaryReport(progress), decision: plan.decision };

@@ -36,9 +36,11 @@ Em **Ação do inventário**, escolha Desativada, Desmontar ou Vender. A venda u
 
 Ative **Bestiário automático** na conta desejada. O manager começa na fase atual e percorre as fases do episódio, medindo a quantidade de abates por espécie e a duração de cada passagem. Ao atingir a quantidade configurada naquela fase, segue para a próxima fase pendente. Se o usuário mudar de fase ou reiniciar o manager, o progresso é reconciliado com a fase atual.
 
-Configure **Passagens por fase para média** entre 1 e 20. O padrão é 5. Passagens iniciadas antes da conexão são descartadas da média. Após medir todas as fases comuns, o manager prioriza os abates úteis por segundo para os monstros pendentes. As medições aparecem no cartão da conta e são salvas localmente. A última fase do episódio fica reservada ao boss e só é acessada após completar o bestiário. Ao desativar a função, o avanço automático permanece desligado.
+Configure **Passagens por fase para média** entre 1 e 20. O padrão é 5. Passagens iniciadas antes da conexão são descartadas da média. Após medir as fases comuns, o manager estima uma rota para atingir a marca final de todas as espécies pendentes usando os abates por passagem e a duração média. A solução contínua é arredondada para clears inteiros e recalculada conforme os abates reais. O painel mostra a rota e o tempo estimado. A última fase do episódio fica reservada ao boss e só é acessada após completar o bestiário. Ao desativar a função, o avanço automático permanece desligado.
 
 ## Coleta de eventos
+
+Ative **Coletar Stream Chest** para coletar o baú da live quando aparecer. O manager consulta o estado do baú a cada segundo e usa o mesmo comando do botão do jogo, independentemente da posição na tela. O cartão mostra coletas e pontos confirmados, e o terminal registra as ações.
 
 Ative **Coletar eventos automaticamente** no cartão da conta para coletar os eventos disponíveis durante a fase. O manager verifica a cada segundo e usa a ação de coleta do próprio jogo. O cartão acumula coletas, moedas, pó, itens e duração de bônus por multiplicador a partir dos créditos confirmados. Os totais são salvos localmente.
 

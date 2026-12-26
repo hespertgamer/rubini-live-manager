@@ -51,14 +51,14 @@ if (!app.requestSingleInstanceLock()) {
           throw new Error('Inventário em operação. Aguarde para alterar a seleção de tier.');
         await store.update(id, body);
         await monitor.logAction(id, 'settings', 'ok', { fields: Object.keys(body).filter(k =>
-          ['furyEnabled', 'inventoryMode', 'bagThreshold', 'bestiaryEnabled', 'bestiarySamples', 'eventsEnabled',
+          ['furyEnabled', 'inventoryMode', 'bagThreshold', 'bestiaryEnabled', 'bestiarySamples', 'eventsEnabled', 'streamChestEnabled',
             'tierEnabled', 'tierSelections', 'recoveryEnabled', 'resetTierAttempts'].includes(k)) });
         if (previous !== inventoryMode(store.get(id))) monitor.resetBags(id);
         if (body.bestiaryEnabled === false && !monitor.bestiary.busy.has(id))
           await monitor.bestiary.tick(id, null, store.get(id), monitor.state(id));
       }
       if (action === 'remove') {
-        if (monitor.busy.has(id) || monitor.bagBusy.has(id) || monitor.eventBusy.has(id) || monitor.bestiary.busy.has(id) || monitor.busy.has(`open:${id}`)) throw new Error('Conta em operação. Tente novamente.');
+        if (monitor.busy.has(id) || monitor.bagBusy.has(id) || monitor.eventBusy.has(id) || monitor.chestBusy.has(id) || monitor.bestiary.busy.has(id) || monitor.busy.has(`open:${id}`)) throw new Error('Conta em operação. Tente novamente.');
         await store.update(id, { furyEnabled: false, bestiaryEnabled: false });
         await monitor.bestiary.tick(id, null, store.get(id), monitor.state(id));
         await store.remove(id);

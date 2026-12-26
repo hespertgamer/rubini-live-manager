@@ -4,6 +4,7 @@ import vm from 'node:vm';
 import { createBestiaryProgress, applyBestiaryEvents, planBestiary, bestiaryReport, phaseEfficiency, SAMPLE_RUNS, validSampleRuns } from '../src/bestiary.js';
 import { bestiaryExpression } from '../src/bestiary-bridge.js';
 import { BestiaryMonitor } from '../src/bestiary-monitor.js';
+import { planEpisodeRoute } from '../src/bestiary-route.js';
 
 function snapshot(overrides = {}) {
   return { perEpisode: 10, current: 1, maximum: 10, auto: false,
@@ -12,6 +13,34 @@ function snapshot(overrides = {}) {
       { id: 'wolf', proxima_marca: 100, falta: 10 }
     ] }], ...overrides };
 }
+
+test('planeja o episódio inteiro e começa pela espécie restrita à fase 69', () => {
+  const p = createBestiaryProgress(7);
+  for (let phase = 61; phase <= 69; phase++) p.samples[phase] = [{ kills: {}, seconds: 60 }];
+  p.samples[68] = [{ kills: { gravedigger: 20 }, seconds: 47.56 }];
+  p.samples[69] = [{ kills: { gravedigger: 17.5, 'grim-reaper': 18 }, seconds: 51.52 }];
+  const view = snapshot({ current: 68, maximum: 70, bestiary: [{ regiao: 7, aberta: true, monstros: [
+    { id: 'gravedigger', proxima_marca: 1329, falta: 528 },
+    { id: 'grim-reaper', proxima_marca: 1329, falta: 4 }
+  ] }] });
+  const plan = planBestiary(p, view, 1);
+  assert.equal(plan.phase, 69);
+  assert.ok(plan.decision.route.some(r => r.phase === 69));
+  assert.ok(plan.decision.estimatedSeconds >= plan.decision.lowerBoundSeconds);
+});
+
+test('usa a meta final e identifica espécies sem amostras', () => {
+  const p = createBestiaryProgress(1);
+  for (let phase = 1; phase < 10; phase++) p.samples[phase] = [{ kills: { slime: 10 }, seconds: 5 }];
+  const view = snapshot();
+  view.bestiary[0].monstros[0].falta_total = 1000;
+  const plan = planBestiary(p, view, 1);
+  assert.equal(plan.explore, true);
+  assert.deepEqual(plan.decision.unknown, ['wolf']);
+  const route = planEpisodeRoute([{ phase: 1, seconds: 5, monsters: [{ id: 'slime', averageKills: 10 }] }],
+    [{ id: 'slime', falta: 1000 }]);
+  assert.equal(route.route[0].clears, 100);
+});
 
 test('calcula abates por segundo usando o tempo total de todas as passagens', () => {
   const runs = [{ kills: { rato: 10 }, seconds: 10 }, { kills: { rato: 10, lobo: 4 }, seconds: 30 }];
@@ -29,7 +58,9 @@ test('prefere maior taxa útil mesmo quando outra fase mata mais por passagem', 
   for (let phase = 1; phase < 10; phase++) p.samples[phase] = [{ kills: {}, seconds: 10 }];
   p.samples[1] = [{ kills: { slime: 20 }, seconds: 40 }];
   p.samples[2] = [{ kills: { slime: 10 }, seconds: 10 }];
-  assert.equal(planBestiary(p, snapshot(), 1).phase, 2);
+  const view = snapshot({ bestiary: [{ regiao: 1, aberta: true,
+    monstros: [{ id: 'slime', proxima_marca: 100, falta: 30 }] }] });
+  assert.equal(planBestiary(p, view, 1).phase, 2);
 });
 
 test('expõe a comparação e a razão usadas pelo planejador', () => {

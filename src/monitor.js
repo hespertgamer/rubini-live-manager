@@ -7,6 +7,7 @@ import { RecoveryMonitor } from './recovery.js';
 import { inventoryMode } from './accounts.js';
 import { BestiaryMonitor } from './bestiary-monitor.js';
 import { collectEventExpression } from './events.js';
+import { streamChestExpression } from './stream-chest.js';
 import { tierExpression, tierAttemptKey } from './tier.js';
 import { clearHistoryExpression } from './history.js';
 import { lootExpression } from './loot.js';
@@ -26,6 +27,7 @@ export class FuryMonitor {
     this.bestiary = new BestiaryMonitor(store, evaluatePage, (...args) => this.logAction(...args));
     this.eventPages = new Map();
     this.eventBusy = new Set();
+    this.chestBusy = new Set();
     this.discovery = { status: 'Aguardando busca', imported: 0 };
     this.discovering = null;
   }
@@ -221,6 +223,29 @@ export class FuryMonitor {
       await this.logAction(id, 'fury', 'incerto');
     }
   }
+  async runStreamChest(id) {
+    if (this.chestBusy.has(id)) return;
+    let account;
+    try { account = this.store.get(id); } catch { return; }
+    if (!account.streamChestEnabled) return;
+    const state = this.state(id), page = this.eventPages.get(id);
+    const nickname = account.gameNickname || state.identity?.nickname;
+    if (!page || !nickname) { state.streamChest = { status: 'Aguardando sessão.' }; return; }
+    this.chestBusy.add(id);
+    try {
+      const result = await evaluatePage(page, streamChestExpression(nickname), { awaitPromise: true, timeout: 22000 });
+      if (result?.status === 'collected') {
+        await this.store.recordStreamChest(id, result.points);
+        state.streamChest = { status: 'Stream Chest coletado.' };
+        await this.logAction(id, 'stream_chest', 'ok', { points: result.points });
+      } else if (result?.status === 'rejected' || result?.status === 'uncertain') {
+        state.streamChest = { status: 'Stream Chest · ' + result.reason };
+        await this.logAction(id, 'stream_chest', result.status, { reason: result.reason });
+      } else if (result?.status === 'unavailable') state.streamChest = { status: 'Jogo indisponível.' };
+      else if (!state.streamChest?.status?.includes('coletado')) state.streamChest = { status: 'Aguardando Stream Chest.' };
+    } catch (error) { state.streamChest = { status: 'Stream Chest · ' + error.message }; }
+    finally { this.chestBusy.delete(id); }
+  }
   async runEvents(id) {
     if (this.eventBusy.has(id)) return;
     const page = this.eventPages.get(id);
@@ -329,7 +354,10 @@ export class FuryMonitor {
     poll();
     this.timer = setInterval(poll, 3000);
     this.eventTimer = setInterval(() => {
-      for (const account of this.store.accounts) if (account.eventsEnabled) void this.runEvents(account.id);
+      for (const account of this.store.accounts) {
+        if (account.eventsEnabled) void this.runEvents(account.id);
+        if (account.streamChestEnabled) void this.runStreamChest(account.id);
+      }
     }, 1000);
     void this.discover();
     this.discoveryTimer = setInterval(() => void this.discover(), 20000);

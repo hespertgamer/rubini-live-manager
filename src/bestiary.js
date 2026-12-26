@@ -1,3 +1,4 @@
+import { planEpisodeRoute } from './bestiary-route.js';
 // Planning uses completed, individually measured runs. The last phase is reserved for the boss.
 export const SAMPLE_RUNS = 5;
 export function validSampleRuns(n) { return Number.isSafeInteger(n) && n >= 1 && n <= 20; }
@@ -46,9 +47,13 @@ export function applyBestiaryEvents(progress, events, phasesPerEpisode, sampleRu
       const active = progress.active;
       if (active?.phase === event.phase && !active.partial && event.phase % phasesPerEpisode !== 0) {
         const samples = progress.samples[event.phase] ||= [];
-        if (samples.length < sampleRuns) samples.push({
+        if (samples.length < sampleRuns || progress.explorePhase === event.phase) {
+          if (samples.length >= sampleRuns) samples.shift();
+          samples.push({
           kills: { ...active.kills }, seconds: Math.max(0.1, (event.at - active.at) / 1000)
-        });
+          });
+        }
+        if (progress.explorePhase === event.phase) delete progress.explorePhase;
         if (samples.length > sampleRuns) samples.length = sampleRuns;
         progress.explorations = (progress.explorations || 0) + 1;
       }
@@ -74,6 +79,11 @@ function rankPhases(progress, missing, phases) {
   }).sort((a, b) => b.score - a.score || a.phase - b.phase);
 }
 
+function remainingMonsters(region) {
+  return region.monstros.filter(m => m.proxima_marca != null && m.falta > 0)
+    .map(m => ({ ...m, falta: Number.isFinite(m.falta_total) ? Math.max(m.falta, m.falta_total) : m.falta }));
+}
+
 function chooseBestiaryPlan(progress, snapshot, sampleRuns = SAMPLE_RUNS) {
   if (!validSampleRuns(sampleRuns)) sampleRuns = SAMPLE_RUNS;
   const { perEpisode, maximum, bestiary } = snapshot;
@@ -86,7 +96,7 @@ function chooseBestiaryPlan(progress, snapshot, sampleRuns = SAMPLE_RUNS) {
   if (region.monstros.some(m => m.proxima_marca !== null &&
       (!Number.isFinite(m.proxima_marca) || !Number.isFinite(m.falta) || m.falta < 0)))
     return { action: 'wait', status: 'Dados incompletos do bestiário · boss bloqueado.' };
-  const missing = region.monstros.filter(m => m.proxima_marca != null && m.falta > 0);
+  const missing = remainingMonsters(region);
   // Measure every non-boss phase before choosing a farming route. The game's
   // inferred species map cannot replace observed kills or measured duration.
   const phases = Array.from({ length: perEpisode - 1 }, (_, i) => first + i);
@@ -116,14 +126,17 @@ function chooseBestiaryPlan(progress, snapshot, sampleRuns = SAMPLE_RUNS) {
   }
   const available = phases.filter(p => p <= maximum);
   if (!available.length) return { action: 'wait', status: 'Aguardando fases disponíveis.' };
-  // Prefer the phase that supplies the most useful remaining kills per second.
   const ranked = rankPhases(progress, missing, available);
-  if (!ranked[0].score) {
-    // Explore again when the initial samples missed a species.
+  const routePlan = planEpisodeRoute(ranked, missing);
+  if (!routePlan.route.length) {
+    // A species was absent from the sample. Revisit phases to gather evidence.
     const index = (progress.explorations || 0) % available.length;
-    return { action: 'go', phase: available[index], explore: true, status: 'Explorando fase para localizar monstros pendentes.' };
+    return { action: 'go', phase: available[index], explore: true, routePlan,
+      status: 'Explorando fases para localizar ' + (routePlan.unknown || []).join(', ') + '.' };
   }
-  return { action: 'go', phase: ranked[0].phase, status: 'Repetindo fase ' + ranked[0].phase + ' pela média de abates.' };
+  const phase = routePlan.route[0].phase;
+  return { action: 'go', phase, routePlan,
+    status: 'Fase ' + phase + ' faz parte da rota estimada para concluir todas as espécies pendentes.' };
 }
 
 export function planBestiary(progress, snapshot, sampleRuns = SAMPLE_RUNS) {
@@ -137,10 +150,15 @@ export function planBestiary(progress, snapshot, sampleRuns = SAMPLE_RUNS) {
   const phases = Array.from({ length: per - 1 }, (_, i) => first + i);
   const sampling = phases.map(phase => ({ phase, runs: progress.samples[phase]?.length || 0, target: sampleRuns }));
   const pending = sampling.some(p => p.runs < sampleRuns);
-  const missing = region.monstros.filter(m => m.proxima_marca != null && m.falta > 0);
+  const missing = remainingMonsters(region);
   const mode = plan.action === 'wait' ? 'wait' : pending ? 'sampling'
     : plan.boss || plan.action === 'next' || !missing.length ? 'boss' : plan.explore ? 'explore' : 'farming';
+  const route = plan.routePlan?.route || [];
+  const routeOrder = new Map(route.map((step, index) => [step.phase, index]));
   return { ...plan, decision: { mode, reason: plan.status, target: plan.phase ?? null, current: snapshot.current,
-    sampling, ranking: !pending && missing.length
-      ? rankPhases(progress, missing, phases.filter(p => p <= snapshot.maximum)) : [] } };
+    sampling, route, estimatedSeconds: plan.routePlan?.seconds ?? null,
+    lowerBoundSeconds: plan.routePlan?.lowerBound ?? null, unknown: plan.routePlan?.unknown || [],
+    ranking: !pending && missing.length
+      ? rankPhases(progress, missing, phases.filter(p => p <= snapshot.maximum)).sort((a, b) =>
+        (routeOrder.get(a.phase) ?? Infinity) - (routeOrder.get(b.phase) ?? Infinity) || a.phase - b.phase) : [] } };
 }

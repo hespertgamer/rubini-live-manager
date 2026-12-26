@@ -60,7 +60,12 @@ export async function bestiaryBridge(action, request = {}) {
   if (action === 'read') return { ok: true, session: observer.session, overflow: observer.overflow,
     current: phase.atual, maximum: phase.maxima, auto: phase.auto, perEpisode,
     bestiary: Array.isArray(regions) ? regions.map(r => ({ regiao: r.regiao, aberta: r.aberta,
-      monstros: (r.monstros || []).map(m => ({ id: m.id, falta: m.falta, proxima_marca: m.proxima_marca })) })) : null,
+      monstros: (r.monstros || []).map(m => {
+        const marks = Array.from(m.mortes_das_etapas || []).filter(Number.isFinite);
+        const final = marks.length ? Math.max(...marks) : null;
+        return { id: m.id, falta: m.falta, proxima_marca: m.proxima_marca,
+          falta_total: final != null && Number.isFinite(m.mortes) ? Math.max(0, final - m.mortes) : m.falta };
+      }) })) : null,
     events: observer.events.splice(0) };
   if (action !== 'control' || game.parado) return { ok: false, reason: 'Controle indisponível.' };
   async function command(payload) {

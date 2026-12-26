@@ -169,6 +169,17 @@ function eventSetting(account) {
   }));
   return box;
 }
+function streamChestSetting(account) {
+  const box = setting(account, 'Coletar Stream Chest', 'streamChestEnabled',
+    a => a.streamChestEnabled ? a.streamChest?.status || 'Aguardando Stream Chest.'
+      : 'Coleta o baú da live quando ele aparecer na tela.');
+  box.append(live(el('p', '', 'metric-line'), a => {
+    const t = a.streamChestTotals || {};
+    return 'Coletados ' + (t.collected || 0) + ' · Pontos ' + (t.points || 0) +
+      (t.unconfirmed ? ' · Créditos sem detalhes ' + t.unconfirmed : '');
+  }));
+  return box;
+}
 function bestiarySetting(account) {
   const box = setting(account, 'Bestiário automático', 'bestiaryEnabled',
     a => a.bestiaryEnabled ? a.bestiary?.status || 'Aguardando combate.'
@@ -208,18 +219,31 @@ function bestiaryDecisionPanel(account) {
           'sample-chip' + (row.runs >= row.target ? ' complete' : '')));
       panel.append(progress);
     }
+    if (d.route?.length) {
+      panel.append(el('p', 'Tempo estimado da rota completa · ' + number(d.estimatedSeconds / 60) +
+        ' min · limite contínuo ' + number(d.lowerBoundSeconds / 60) + ' min', 'decision-target'));
+      panel.append(el('p', 'Rota prevista em clears inteiros · recalculada conforme os abates reais.', 'section-help'));
+      const route = el('div', null, 'sample-grid');
+      for (const step of d.route)
+        route.append(el('span', 'Fase ' + step.phase + ' · ' + step.clears + ' clears',
+          'sample-chip' + (step.phase === d.target ? ' complete' : '')));
+      panel.append(route);
+    }
+    if (d.unknown?.length)
+      panel.append(el('p', 'Sem amostras de abate para ' + d.unknown.join(', ') + '. Explorando fases.', 'warning'));
     if (d.ranking?.length) {
-      panel.append(el('p', 'Ranking por abates úteis por segundo. Só contam monstros ainda pendentes.', 'section-help'));
+      panel.append(el('p', 'Comparação por espécie. A rota considera o tempo para completar todos os monstros pendentes.', 'section-help'));
       const table = el('table'), head = el('tr');
-      for (const title of ['Fase', 'Tempo médio', 'Eficiência útil', 'Abates por monstro']) head.append(el('th', title));
+      for (const title of ['Fase', 'Tempo médio', 'Clears previstos', 'Abates por segundo']) head.append(el('th', title));
       const thead = el('thead'); thead.append(head); table.append(thead);
       const body = el('tbody');
       for (const row of d.ranking) {
         const tr = el('tr', null, row.phase === d.target ? 'chosen-phase' : '');
+        const planned = d.route?.find(step => step.phase === row.phase);
         const species = row.monsters.filter(m => m.rate > 0).map(m =>
           m.id + ' ' + number(m.rate) + '/s (faltam ' + number(m.remaining) + ')').join(' · ') || 'Nenhum abate útil medido';
         tr.append(el('td', String(row.phase) + (row.phase === d.target ? ' · escolhida' : '')),
-          el('td', number(row.seconds) + ' s'), el('td', number(row.score) + '/s'), el('td', species));
+          el('td', number(row.seconds) + ' s'), el('td', planned ? String(planned.clears) : '—'), el('td', species));
         body.append(tr);
       }
       table.append(body); panel.append(table);
@@ -234,7 +258,7 @@ const historyFilter = document.querySelector('#history-filter');
 const historyPhase = document.querySelector('#history-phase');
 const historyEntries = document.querySelector('#history-entries');
 const actionLabels = {
-  fury: 'Fury', tier: 'Auto tier', event: 'Coleta de evento', recovery: 'Reconexão',
+  fury: 'Fury', tier: 'Auto tier', event: 'Coleta de evento', stream_chest: 'Stream Chest', recovery: 'Reconexão',
   bestiary_lock: 'Bloqueio do avanço automático', bestiary_phase: 'Troca de fase do bestiário',
   bags_open: 'Abertura de bags', bags_skip: 'Pular animação', bags_equip: 'Equipar recomendados',
   bags_sell: 'Venda', bags_dismantle: 'Desmanche', settings: 'Configuração alterada',
@@ -258,6 +282,7 @@ function terminalLine(row) {
   if (d.phase != null) parts.push('Fase ' + d.phase);
   if (d.hero) parts.push(d.hero + (d.slot != null ? ' · Espaço ' + (d.slot + 1) : ''));
   if (d.tier != null) parts.push('Tier anterior ' + d.tier);
+  if (d.points != null) parts.push(d.points + ' pontos');
   if (d.type) parts.push(d.type);
   if (d.method) parts.push(d.method);
   if (d.fields?.length) parts.push(d.fields.join(', '));
@@ -324,6 +349,7 @@ async function refreshHistory() {
       if (d.phase != null) parts.push('Fase ' + d.phase);
       if (d.hero) parts.push(d.hero + (d.slot != null ? ' · Espaço ' + (d.slot + 1) : ''));
       if (d.tier != null) parts.push('Tier anterior ' + d.tier);
+      if (d.points != null) parts.push(d.points + ' pontos');
       if (d.type) parts.push(d.type);
       if (d.method) parts.push(d.method);
       if (d.fields?.length) parts.push(d.fields.join(', '));
@@ -515,7 +541,7 @@ function renderNavigation(accounts) {
 function workspaceKey(a) {
   return JSON.stringify([a.id, a.displayName, a.source, !!a.identity?.connected, a.identity?.nickname,
     a.identity?.tierCatalog, a.furyEnabled, a.inventoryMode, a.bagsEnabled, a.bagThreshold,
-    a.bestiaryEnabled, a.bestiarySamples, a.eventsEnabled, a.tierEnabled, a.tierSelections, a.recoveryEnabled, activeTab]);
+    a.bestiaryEnabled, a.bestiarySamples, a.eventsEnabled, a.streamChestEnabled, a.tierEnabled, a.tierSelections, a.recoveryEnabled, activeTab]);
 }
 function renderWorkspace() {
   const account = latestAccounts.find(a => a.id === selectedId);
@@ -553,7 +579,7 @@ function renderWorkspace() {
     content.append(el('h3', 'Controles de automação'), el('p', 'Ative os recursos e acompanhe o estado de cada um.', 'section-help'));
     const settings = el('section', null, 'settings');
     settings.append(setting(account, 'Fury automático', 'furyEnabled', a => 'Acionamentos nesta execução: ' + a.clicks),
-      bagSetting(account), bestiarySetting(account), eventSetting(account),
+      bagSetting(account), bestiarySetting(account), eventSetting(account), streamChestSetting(account),
       setting(account, 'Auto tier', 'tierEnabled', a => a.tierEnabled
         ? (a.tier?.status || 'Aguardando peças selecionadas.') + ' · Tentativas: ' + (a.tier?.attempts || 0)
         : 'Selecione os espaços em Personagens.'),
