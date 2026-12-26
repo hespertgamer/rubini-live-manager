@@ -1,0 +1,10 @@
+data/
+node_modules/
+*.log
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+profiles/
+profiles-chrome/

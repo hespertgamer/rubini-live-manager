@@ -1,0 +1,129 @@
+import { randomUUID } from 'node:crypto';
+import { mkdir, readFile, appendFile, writeFile, rename } from 'node:fs/promises';
+import path from 'node:path';
+
+export const HISTORY_LIMIT = 5000;
+
+// Per-account JSONL files, with serialized writes and bounded retention.
+export class HistoryStore {
+  constructor(directory) { this.directory = directory; this.cache = new Map(); this.queues = new Map(); }
+  file(id) {
+    if (!/^[a-f0-9-]+$/.test(id)) throw new Error('Conta inválida.');
+    return path.join(this.directory, id + '.jsonl');
+  }
+  async load(id) {
+    if (!this.cache.has(id)) this.cache.set(id, (async () => {
+      try {
+        const text = await readFile(this.file(id), 'utf8');
+        return text.split('\n').filter(Boolean).flatMap(line => {
+          try { return [JSON.parse(line)]; } catch { return []; }
+        }).slice(-HISTORY_LIMIT);
+      } catch (error) { if (error.code === 'ENOENT') return []; throw error; }
+    })());
+    return this.cache.get(id);
+  }
+  add(id, entries) {
+    const operation = (this.queues.get(id) || Promise.resolve()).catch(() => {}).then(async () => {
+      await mkdir(this.directory, { recursive: true });
+      const rows = await this.load(id), known = new Set(rows.map(r => r.id));
+      const fresh = entries.filter(e => e?.id && !known.has(e.id) && (known.add(e.id), true));
+      if (!fresh.length) return;
+      const combined = rows.concat(fresh);
+      const file = this.file(id);
+      if (combined.length > HISTORY_LIMIT) {
+        const kept = combined.slice(-Math.floor(HISTORY_LIMIT * 0.9)), tmp = file + '.tmp';
+        await writeFile(tmp, kept.map(r => JSON.stringify(r)).join('\n') + '\n', 'utf8');
+        await rename(tmp, file);
+        rows.splice(0, rows.length, ...kept);
+      } else {
+        await appendFile(file, fresh.map(r => JSON.stringify(r)).join('\n') + '\n', 'utf8');
+        rows.push(...fresh);
+      }
+    });
+    this.queues.set(id, operation);
+    return operation;
+  }
+  async list(id, { type = 'all', phase = null, limit = 100, offset = 0 } = {}) {
+    await (this.queues.get(id) || Promise.resolve()).catch(() => {});
+    const rows = await this.load(id);
+    const clearsByPhase = {};
+    for (const row of rows) if (row.type === 'clear')
+      clearsByPhase[row.phase] = (clearsByPhase[row.phase] || 0) + 1;
+    let filtered = type === 'clear' || type === 'action' ? rows.filter(r => r.type === type) : rows;
+    if (type === 'clear' && Number.isSafeInteger(phase) && phase > 0)
+      filtered = filtered.filter(r => r.phase === phase);
+    limit = Number.isSafeInteger(limit) ? Math.max(1, Math.min(500, limit)) : 100;
+    offset = Number.isSafeInteger(offset) ? Math.max(0, offset) : 0;
+    const newest = filtered.slice().reverse().sort((a, b) => String(b.at).localeCompare(String(a.at)));
+    return { total: filtered.length, clearsByPhase, entries: newest.slice(offset, offset + limit) };
+  }
+  async recent(id, limit = 120) {
+    await (this.queues.get(id) || Promise.resolve()).catch(() => {});
+    const rows = await this.load(id);
+    return rows.slice(-Math.max(1, Math.min(500, limit)));
+  }
+  action(id, action, status = 'ok', details = {}) {
+    return this.add(id, [{ id: randomUUID(), at: new Date().toISOString(), type: 'action', action, status, details }]);
+  }
+}
+
+export function clearHistoryBridge(action, nickname, acknowledgement = null) {
+  if (location.origin !== 'https://rubini.live' || !/^\/jogos\/?$/.test(location.pathname)) return null;
+  const session = window.SITE?.estadoDaSessao?.();
+  if (!nickname || !session?.logado || typeof session.nick !== 'string' ||
+      session.nick.toLowerCase() !== nickname.toLowerCase()) return null;
+  const frame = [...document.querySelectorAll('iframe')].find(f => {
+    try { const u = new URL(f.src, location.href); return u.origin === location.origin && u.pathname === '/jogo/jogo.html'; }
+    catch { return false; }
+  });
+  const ri = frame?.contentWindow?.RI, game = ri?.jogo;
+  if (!game?.N?.fases || !Array.isArray(ri.ouvintesDeEvento)) return null;
+  const key = '__rubiniClearHistory';
+  let observer = globalThis[key];
+  if (!observer || observer.game !== game || observer.version !== 2) {
+    const previous = observer?.game === game ? observer : null;
+    if (observer) {
+      clearTimeout(observer.timer);
+      const i = observer.listeners.indexOf(observer.listener);
+      if (i >= 0) observer.listeners.splice(i, 1);
+    }
+    observer = { version: 2, game, listeners: ri.ouvintesDeEvento,
+      entries: previous?.entries || [], seq: previous?.seq || 0,
+      phase: game.e?.fase?.atual ?? null, started: null,
+      session: previous?.session || Date.now() + '-' + Math.random() };
+    observer.listener = (event, remote, current) => {
+      if (remote || current !== game || !event) return;
+      const now = Date.now();
+      if (event.tipo === 'fase_trocou' && Number.isSafeInteger(event.fase)) {
+        observer.phase = event.fase; observer.started = now; return;
+      }
+      if (event.tipo !== 'fase_vencida' || !Number.isSafeInteger(event.fase)) return;
+      const phase = event.fase, per = game.N.fases.por_regiao, seq = ++observer.seq;
+      const durationSeconds = observer.phase === phase && observer.started != null && now > observer.started
+        ? Math.round((now - observer.started) / 100) / 10 : null;
+      observer.entries.push({ id: observer.session + ':' + seq, seq, at: new Date(now).toISOString(),
+        type: 'clear', phase, episode: Number.isSafeInteger(per) ? Math.ceil(phase / per) : null,
+        stage: Number.isSafeInteger(per) ? (phase - 1) % per + 1 : null, first: !!event.primeira_vez,
+        durationSeconds });
+      observer.phase = phase; observer.started = now;
+      if (observer.entries.length > 5000) observer.entries.shift();
+    };
+    observer.listeners.push(observer.listener);
+    globalThis[key] = observer;
+  }
+  clearTimeout(observer.timer);
+  observer.timer = setTimeout(() => {
+    const i = observer.listeners.indexOf(observer.listener);
+    if (i >= 0) observer.listeners.splice(i, 1);
+    if (globalThis[key] === observer) delete globalThis[key];
+  }, 120000);
+  if (action === 'ack' && acknowledgement?.session === observer.session &&
+      Number.isSafeInteger(acknowledgement.seq)) {
+    observer.entries = observer.entries.filter(e => e.seq > acknowledgement.seq);
+    return { ok: true };
+  }
+  return { session: observer.session, entries: observer.entries.slice() };
+}
+
+export const clearHistoryExpression = (action, nickname, acknowledgement = null) =>
+  '(' + clearHistoryBridge.toString() + ')(' + [action, nickname, acknowledgement].map(v => JSON.stringify(v)).join(',') + ')';

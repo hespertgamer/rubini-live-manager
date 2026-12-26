@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; object-src 'none'; base-uri 'none'">
+  <title>Rubini Live Manager</title>
+  <link rel="stylesheet" href="./style.css">
+  <script src="./app.js" defer></script>
+</head>
+<body>
+  <header class="app-header">
+    <div class="brand"><img src="./assets/rubini-logo.svg" alt="Rubini"><span>Live Manager</span></div>
+    <div class="header-tools"><span class="local-badge"><i></i> Aplicativo local</span>
+      <button id="jump-terminal" class="secondary" type="button">Terminal</button></div>
+  </header>
+  <main>
+    <div class="page-heading"><div><p class="eyebrow">CENTRAL DE CONTROLE</p>
+      <h1>Contas e automações</h1><p>Monitore suas sessões e configure cada conta.</p></div>
+      <button id="scan" class="secondary" type="button">Buscar sessões</button>
+    </div>
+    <p id="error" role="alert" hidden></p>
+    <div class="dashboard">
+      <aside class="sidebar" aria-label="Contas">
+        <div class="sidebar-heading"><h2>Contas</h2><span id="account-count" class="count">0</span></div>
+        <nav id="account-nav" aria-label="Selecionar conta"></nav>
+        <button id="show-create" class="secondary add-account" type="button">+ Adicionar conta</button>
+        <form id="create" hidden><label for="name">Nome da conta</label><input id="name" maxlength="80" required placeholder="Ex. Conta 2">
+          <div class="row"><button>Salvar</button><button id="cancel-create" class="secondary" type="button">Cancelar</button></div></form>
+        <p id="discovery-status" role="status">Buscando sessões…</p>
+      </aside>
+      <section id="accounts" class="workspace" aria-label="Conta selecionada"></section>
+    </div>
+    <section class="terminal" aria-label="Terminal de atividade">
+      <header class="card-head"><div><p class="eyebrow">MONITORAMENTO</p><h2>Terminal de atividade</h2></div>
+        <label><input type="checkbox" id="terminal-follow" checked> Acompanhar</label></header>
+      <div id="terminal-output" role="log" aria-live="off" tabindex="0"><p>Aguardando registros…</p></div>
+    </section>
+    <p class="foot">As automações funcionam enquanto o manager estiver aberto.</p>
+  </main>
+  <dialog id="dialog"><form method="dialog"><h2 id="dialog-title"></h2><input id="dialog-input" maxlength="80"><div class="row"><button value="cancel" class="secondary">Cancelar</button><button value="confirm">Confirmar</button></div></form></dialog>
+  <dialog id="history-dialog" aria-labelledby="history-title">
+    <header class="card-head"><h2 id="history-title">Histórico</h2><button id="history-close" class="secondary" type="button">Fechar</button></header>
+    <div class="row"><label>Mostrar <select id="history-filter"><option value="all">Tudo</option><option value="clear">Clears</option><option value="action">Ações do manager</option></select></label>
+      <label>Fase <select id="history-phase" disabled><option value="">Todas</option></select></label></div>
+    <p id="history-summary"></p>
+    <div id="history-entries" role="log"></div>
+    <div class="row"><button id="history-prev" class="secondary" type="button">Anterior</button><span id="history-page"></span><button id="history-next" class="secondary" type="button">Próxima</button></div>
+  </dialog>
+</body>
+</html>
+
