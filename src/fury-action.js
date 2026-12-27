@@ -1,5 +1,13 @@
+// Check the current fight immediately before spending Fury.
+export function isBossOrRaidFight(game) {
+  const fight = game?.e?.luta;
+  const raid = game?.e?.raid?.aberta;
+  return (fight?.fase === 'lutando' && fight.onda?.tipo === 'boss') ||
+    (raid?.fase === 'luta' && raid.entrou === true);
+}
+
 // Invoke the same command as the HUD's rally button and wait for acknowledgement.
-export async function activateFury() {
+export async function activateFury(mode = 'all') {
   if (location.origin !== 'https://rubini.live' || !/^\/jogos\/?$/.test(location.pathname))
     return { ok: false, reason: 'Origem inválida.' };
   const frame = [...document.querySelectorAll('iframe')].find(f => {
@@ -8,6 +16,8 @@ export async function activateFury() {
   });
   const game = frame?.contentWindow?.RI?.jogo;
   if (!game || game.parado || typeof game.cmd !== 'function') return { ok: false, reason: 'Jogo indisponível.' };
+  if (mode === 'boss_raid' && !isBossOrRaidFight(game))
+    return { ok: false, reason: 'Aguardando luta de boss ou raid.' };
   const golpe = game.v?.golpe;
   if (!golpe?.pronto || (golpe.ativo_s || 0) > 0) return { ok: false, reason: 'Fury em recarga.' };
   const result = game.cmd({ tipo: 'usar_golpe' });
@@ -20,5 +30,8 @@ export async function activateFury() {
   }
   return { ok: !!result?.ok, reason: result?.motivo };
 }
-export const activateFuryExpression = '(' + activateFury.toString() + ')()';
+export const furyActionExpression = mode =>
+  '(() => { const isBossOrRaidFight = ' + isBossOrRaidFight.toString() +
+  '; return (' + activateFury.toString() + ')(' + JSON.stringify(mode) + '); })()';
+export const activateFuryExpression = furyActionExpression('all');
 

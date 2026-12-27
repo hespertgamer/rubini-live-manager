@@ -47,6 +47,14 @@ input[type=checkbox] { accent-color: var(--accent); width: 17px; height: 17px; m
 .local-badge { font-size: 12px; color: var(--muted); }
 .header-tools { display: flex; align-items: center; gap: 12px; }
 .header-tools button { padding: 6px 10px; }
+#update-status {
+  display: flex; align-items: center; justify-content: center; gap: 12px;
+  padding: 10px; font-size: 13px; background: #17191f;
+}
+#update-status progress { width: min(40vw, 340px); accent-color: var(--green); }
+@media (max-width: 740px) {
+  .local-badge { display: none; }
+}
 .local-badge i, .status-dot { width: 9px; height: 9px; border-radius: 50%; background: #777f8d; flex: 0 0 auto; }
 .local-badge i, .status-dot.online { background: var(--green); }
 main { max-width: 1440px; margin: auto; padding: 26px 24px 20px; }

@@ -4,6 +4,7 @@ import { fileURLToPath } from 'node:url';
 import { AccountStore, inventoryMode } from './accounts.js';
 import { FuryMonitor } from './monitor.js';
 import { HistoryStore } from './history.js';
+import { registerUpdater } from './updater.js';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 let window;
@@ -16,7 +17,6 @@ if (!app.requestSingleInstanceLock()) {
     app.setAppUserModelId('live.rubini.manager');
     const directory = app.isPackaged ? path.join(app.getPath('userData'), 'data') : path.join(root, 'data');
     const store = await new AccountStore(directory).load();
-    if (!store.accounts.length) await store.create('Conta 1');
     const history = new HistoryStore(path.join(directory, 'history'));
     monitor = new FuryMonitor(store, history);
     ipcMain.handle('manager:request', async (event, route, body) => {
@@ -51,19 +51,14 @@ if (!app.requestSingleInstanceLock()) {
           throw new Error('Inventário em operação. Aguarde para alterar a seleção de tier.');
         await store.update(id, body);
         await monitor.logAction(id, 'settings', 'ok', { fields: Object.keys(body).filter(k =>
-          ['furyEnabled', 'inventoryMode', 'bagThreshold', 'bestiaryEnabled', 'bestiarySamples', 'eventsEnabled', 'streamChestEnabled',
+          ['furyEnabled', 'furyMode', 'inventoryMode', 'bagThreshold', 'bestiaryEnabled', 'bestiarySamples', 'eventsEnabled', 'streamChestEnabled',
             'tierEnabled', 'tierSelections', 'recoveryEnabled', 'resetTierAttempts'].includes(k)) });
         if (previous !== inventoryMode(store.get(id))) monitor.resetBags(id);
         if (body.bestiaryEnabled === false && !monitor.bestiary.busy.has(id))
           await monitor.bestiary.tick(id, null, store.get(id), monitor.state(id));
       }
       if (action === 'remove') {
-        if (monitor.busy.has(id) || monitor.bagBusy.has(id) || monitor.eventBusy.has(id) || monitor.chestBusy.has(id) || monitor.bestiary.busy.has(id) || monitor.busy.has(`open:${id}`)) throw new Error('Conta em operação. Tente novamente.');
-        await store.update(id, { furyEnabled: false, bestiaryEnabled: false });
-        await monitor.bestiary.tick(id, null, store.get(id), monitor.state(id));
-        await store.remove(id);
-        monitor.states.delete(id);
-        monitor.eventPages.delete(id);
+        return monitor.removeAccount(id);
       }
       return { ok: true };
     });
@@ -74,6 +69,7 @@ if (!app.requestSingleInstanceLock()) {
         nodeIntegration: false, sandbox: true } });
     window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
     window.webContents.on('will-navigate', (event) => event.preventDefault());
+    registerUpdater(window);
     await window.loadFile(path.join(root, 'public/index.html'));
     monitor.start();
     if (process.argv.includes('--open-first') && store.accounts[0])

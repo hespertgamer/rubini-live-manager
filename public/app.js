@@ -1,6 +1,22 @@
 const list = document.querySelector('#accounts');
 const errorBox = document.querySelector('#error');
 const create = document.querySelector('#create');
+window.rubiniManager.canUpdate().then(enabled => {
+  if (!enabled) return;
+  const button = document.querySelector('#update-app');
+  const status = document.querySelector('#update-status');
+  const progress = status.querySelector('progress');
+  button.hidden = false;
+  button.onclick = () => window.rubiniManager.update();
+  window.rubiniManager.onUpdate(({ message, percent, busy }) => {
+    button.disabled = busy;
+    status.hidden = false;
+    status.querySelector('span').textContent = percent == null ? message : message + ' ' + percent + '%';
+    progress.hidden = !busy;
+    if (percent == null) progress.removeAttribute('value');
+    else progress.value = percent;
+  });
+});
 async function api(path, body) { return window.rubiniManager.request(path, body); }
 function ask(title, initial) {
   const dialog = document.querySelector('#dialog');
@@ -70,6 +86,20 @@ function setting(account, title, key, description, warning = false) {
   const text = el('p', typeof description === 'function' ? '' : description, warning ? 'warning' : '');
   if (typeof description === 'function') live(text, description);
   box.append(label, text);
+  return box;
+}
+function furySetting(account) {
+  const box = setting(account, 'Fury automático', 'furyEnabled', a => 'Acionamentos nesta execução: ' + a.clicks);
+  const label = el('label', 'Modo Fury '), select = el('select');
+  for (const [value, title] of [['all', 'Fury para tudo'], ['boss_raid', 'Fury só para bosses e raids']]) {
+    const option = el('option', title); option.value = value; select.append(option);
+  }
+  select.value = account.furyMode || 'all';
+  select.onchange = () => run(async () => {
+    try { await api('accounts/' + account.id + '/update', { furyMode: select.value }); }
+    catch (error) { select.value = account.furyMode || 'all'; throw error; }
+  });
+  label.append(select); box.append(label);
   return box;
 }
 const tierHeroes = new Map(), tierOpen = new Set();
@@ -544,7 +574,7 @@ function renderNavigation(accounts) {
 }
 function workspaceKey(a) {
   return JSON.stringify([a.id, a.displayName, a.source, !!a.identity?.connected, a.identity?.nickname,
-    a.identity?.tierCatalog, a.furyEnabled, a.inventoryMode, a.bagsEnabled, a.bagThreshold,
+    a.identity?.tierCatalog, a.furyEnabled, a.furyMode, a.inventoryMode, a.bagsEnabled, a.bagThreshold,
     a.bestiaryEnabled, a.bestiarySamples, a.eventsEnabled, a.streamChestEnabled, a.tierEnabled, a.tierSelections, a.recoveryEnabled, activeTab]);
 }
 function renderWorkspace() {
@@ -570,6 +600,10 @@ function renderWorkspace() {
   if (account.source !== 'discovered') headActions.append(
     button('Abrir Chrome', () => openBrowser(account.id), ''));
   headActions.append(button('Histórico', () => openHistory(account)));
+  headActions.append(button('Excluir conta', async () => {
+    if (await ask('Excluir o cadastro de ' + account.displayName + '? O perfil Chrome será preservado.'))
+      await api('accounts/' + account.id + '/remove', {});
+  }, 'danger'));
   head.append(title, headActions); panel.append(head);
   const tabs = el('nav', null, 'workspace-tabs'); tabs.setAttribute('aria-label', 'Seções da conta');
   for (const [key, label] of [['automations', 'Automações'], ['heroes', 'Personagens'], ['loot', 'Busca de loot'], ['account', 'Gerenciar conta']]) {
@@ -583,7 +617,7 @@ function renderWorkspace() {
   if (activeTab === 'automations') {
     content.append(el('h3', 'Controles de automação'), el('p', 'Ative os recursos e acompanhe o estado de cada um.', 'section-help'));
     const settings = el('section', null, 'settings');
-    settings.append(setting(account, 'Fury automático', 'furyEnabled', a => 'Acionamentos nesta execução: ' + a.clicks),
+    settings.append(furySetting(account),
       bagSetting(account), bestiarySetting(account), eventSetting(account), streamChestSetting(account),
       setting(account, 'Auto tier', 'tierEnabled', a => a.tierEnabled
         ? (a.tier?.status || 'Aguardando peças selecionadas.') + ' · Tentativas: ' + (a.tier?.attempts || 0)
@@ -638,9 +672,7 @@ function renderWorkspace() {
     actions.append(button('Renomear', async () => {
       const name = await ask('Nome da conta', account.displayName);
       if (name !== null) await api('accounts/' + account.id + '/update', { displayName: name });
-    }), button('Remover cadastro', async () => {
-      if (await ask('Remover cadastro e preservar o perfil?')) await api('accounts/' + account.id + '/remove', {});
-    }, 'danger'));
+    }));
     content.append(actions);
   }
   if (account.historyError) content.append(el('p', account.historyError, 'warning'));

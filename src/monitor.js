@@ -1,6 +1,6 @@
 import { findProfilePages, inspectProfileTargets, hasDebugProfile, evaluatePage, openProfile, openLoginProfile, isProfileRunning, discoverChromeProfiles } from './chrome.js';
 import { findFuryButton } from './fury.js';
-import { activateFuryExpression } from './fury-action.js';
+import { furyActionExpression } from './fury-action.js';
 import { identityExpression, mapGameScreen } from './telemetry.js';
 import { bagExpression, nextBagStep, DEFAULT_BAG_THRESHOLD } from './bags.js';
 import { RecoveryMonitor } from './recovery.js';
@@ -28,10 +28,36 @@ export class FuryMonitor {
     this.eventPages = new Map();
     this.eventBusy = new Set();
     this.chestBusy = new Set();
+    this.removing = new Set();
     this.discovery = { status: 'Aguardando busca', imported: 0 };
     this.discovering = null;
   }
   profile(id) { return this.store.profile(this.store.get(id)); }
+  async removeAccount(id) {
+    this.store.get(id);
+    if (this.removing.has(id)) throw new Error('Exclusão já em andamento.');
+    this.removing.add(id);
+    try {
+      const deadline = Date.now() + 30000;
+      const active = () => this.busy.has(id) || this.busy.has('open:' + id) ||
+        this.bagBusy.has(id) || this.eventBusy.has(id) || this.chestBusy.has(id) ||
+        this.bestiary.busy.has(id) || this.historyBusy.has(id);
+      while (active()) {
+        if (Date.now() >= deadline) throw new Error('Conta ainda em operação. Tente novamente.');
+        await new Promise(resolve => setTimeout(resolve, 100));
+      }
+      if (this.discovering) await this.discovering;
+      await this.store.update(id, { furyEnabled: false, bestiaryEnabled: false });
+      await this.bestiary.tick(id, null, this.store.get(id), this.state(id));
+      await this.store.remove(id);
+      this.states.delete(id);
+      this.eventPages.delete(id);
+      this.furyNextAttempt.delete(id);
+      this.bagCycles.delete(id);
+      this.recovery.clear(id);
+      return { ok: true };
+    } finally { this.removing.delete(id); }
+  }
   async discover() {
     if (this.discovering) return this.discovering;
     this.discovering = this.scan().finally(() => { this.discovering = null; });
@@ -213,7 +239,7 @@ export class FuryMonitor {
     if (Date.now() < (this.furyNextAttempt.get(id) || 0)) return;
     try {
       this.furyNextAttempt.set(id, Date.now() + 20000);
-      const result = await evaluatePage(page, activateFuryExpression, { awaitPromise: true, timeout: 25000 });
+      const result = await evaluatePage(page, furyActionExpression(account.furyMode || 'all'), { awaitPromise: true, timeout: 25000 });
       this.furyNextAttempt.set(id, Date.now() + 3000);
       if (!result?.ok) { state.status = result?.reason === 'Fury em recarga.' ? 'Aguardando recarga Fury' : result?.reason || 'Fury recusada'; return; }
       state.clicks++; state.lastClick = new Date().toISOString(); state.status = 'Fury acionado';
@@ -224,6 +250,7 @@ export class FuryMonitor {
     }
   }
   async runStreamChest(id) {
+    if (this.removing.has(id)) return;
     if (this.chestBusy.has(id)) return;
     let account;
     try { account = this.store.get(id); } catch { return; }
@@ -247,6 +274,7 @@ export class FuryMonitor {
     finally { this.chestBusy.delete(id); }
   }
   async runEvents(id) {
+    if (this.removing.has(id)) return;
     if (this.eventBusy.has(id)) return;
     const page = this.eventPages.get(id);
     let account;
@@ -298,6 +326,7 @@ export class FuryMonitor {
     return result;
   }
   async tick(id) {
+    if (this.removing.has(id)) return;
     if (this.busy.has(id)) return;
     this.busy.add(id);
     const state = this.state(id);

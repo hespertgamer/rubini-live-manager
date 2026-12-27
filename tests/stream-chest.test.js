@@ -11,35 +11,50 @@ function fixture(command) {
     window: { SITE: { estadoDaSessao: () => ({ logado: true, nick: 'Conta' }) } },
     location: { origin: 'https://rubini.live', pathname: '/jogos/', href: 'https://rubini.live/jogos/' },
     document: { querySelectorAll: () => [frame] } };
-  return { game, chest, listeners, run: nick => vm.runInNewContext(streamChestExpression(nick), context) };
+  return { game, chest, listeners, frame, run: nick => vm.runInNewContext(streamChestExpression(nick), context) };
 }
 
-test('coleta o Stream Chest pelo comando do jogo e evita duplicação', async () => {
-  const commands = [];
-  const f = fixture(command => {
-    commands.push(command.tipo);
-    return { ok: true, eventos: [{ tipo: 'bau_pego', pontos: 100 }] };
-  });
-  assert.equal((await f.run('Outra')).status, 'unavailable');
-  assert.equal((await f.run('Conta')).points, 100);
-  assert.equal((await f.run('Conta')).status, 'waiting');
+test('coleta pelo botão real do HUD mesmo com participação.bau nulo', async () => {
+  const f = fixture(() => { throw new Error('Não deve usar o comando de outro baú.'); });
   f.game.v.participacao.bau = null;
+  let clicks = 0;
+  const button = {
+    title: 'Stream chest: click to grab it. Gone in 0:39.',
+    matches: () => true,
+    getBoundingClientRect: () => ({ width: 100, height: 30 }),
+    click() {
+      clicks++;
+    }
+  };
+  f.frame.contentDocument = {
+    querySelectorAll: () => [button],
+    querySelector: selector => clicks && selector.endsWith('.abriu') ? { textContent: '75 points' } : null
+  };
+  assert.equal((await f.run('Conta')).points, 75);
   assert.equal((await f.run('Conta')).status, 'waiting');
-  f.game.v.participacao.bau = { resta_s: 120 };
-  assert.equal((await f.run('Conta')).status, 'collected');
-  assert.deepEqual(commands, ['pegar_bau', 'pegar_bau']);
+  assert.equal(clicks, 1);
   assert.equal(f.listeners.length, 0);
 });
 
-test('não coleta baú de teste e aguarda resposta pendente', async () => {
-  let finish, calls = 0;
-  const f = fixture(() => { calls++; return { pendente: true, quandoChegar: cb => { finish = cb; } }; });
-  f.chest.de_teste = true;
+test('ignora outra conta e botões de outros baús', async () => {
+  const f = fixture(() => { throw new Error('Comando indevido.'); });
+  let clicks = 0;
+  const button = { title: 'Open the Champion Chest', matches: () => false, click: () => clicks++,
+    getBoundingClientRect: () => ({ width: 100, height: 30 }) };
+  f.frame.contentDocument = { querySelectorAll: () => [button] };
+  assert.equal((await f.run('Outra')).status, 'unavailable');
   assert.equal((await f.run('Conta')).status, 'waiting');
-  f.chest.de_teste = false;
-  const pending = f.run('Conta');
+  assert.equal(clicks, 0);
+});
+
+test('ignora botão oculto ou desabilitado', async () => {
+  const f = fixture(() => {});
+  const button = { title: 'Stream chest: click to grab it.', disabled: true,
+    matches: () => true,
+    click: () => { throw new Error('Clique indevido.'); },
+    getBoundingClientRect: () => ({ width: 0, height: 30 }) };
+  f.frame.contentDocument = { querySelectorAll: () => [button] };
   assert.equal((await f.run('Conta')).status, 'waiting');
-  finish({ ok: true, eventos: [{ tipo: 'bau_pego', pontos: 50 }] });
-  assert.equal((await pending).points, 50);
-  assert.equal(calls, 1);
+  button.disabled = false;
+  assert.equal((await f.run('Conta')).status, 'waiting');
 });

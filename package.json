@@ -8,13 +8,38 @@
   "scripts": {
     "postinstall": "install-electron",
     "start": "electron .",
+    "dist": "electron-builder --win nsis --x64 --publish never",
     "test": "node --test tests/*.test.js"
+  },
+  "build": {
+    "appId": "live.rubini.manager",
+    "productName": "Rubini Live Manager",
+    "files": ["src/**/*", "public/**/*"],
+    "win": {
+      "icon": "public/assets/rubini-icon.ico",
+      "target": "nsis",
+      "artifactName": "Rubini-Live-Manager-Setup-${version}.${ext}"
+    },
+    "nsis": {
+      "oneClick": true,
+      "perMachine": false,
+      "deleteAppDataOnUninstall": false
+    },
+    "publish": {
+      "provider": "github",
+      "owner": "hespertgamer",
+      "repo": "rubini-live-manager"
+    }
   },
   "engines": {
     "node": ">=22"
   },
   "devDependencies": {
     "@resvg/resvg-js": "^2.6.2",
-    "electron": "^43.4.1"
+    "electron": "^43.4.1",
+    "electron-builder": "^26.18.0"
+  },
+  "dependencies": {
+    "electron-updater": "^6.8.11"
   }
 }

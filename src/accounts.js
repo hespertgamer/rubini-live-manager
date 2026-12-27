@@ -88,6 +88,8 @@ export class AccountStore {
 
   async update(id, changes) {
     const account = this.get(id);
+    if ('furyMode' in changes && !['all', 'boss_raid'].includes(changes.furyMode))
+      throw new Error('Modo Fury inválido.');
     if ('tierSelections' in changes && !validTierSelections(changes.tierSelections))
       throw new Error('Seleção de espaços inválida.');
     if ('bestiarySamples' in changes && !validSampleRuns(changes.bestiarySamples))
@@ -103,6 +105,7 @@ export class AccountStore {
       account.displayName = name;
     }
     if (typeof changes.furyEnabled === 'boolean') account.furyEnabled = changes.furyEnabled;
+    if ('furyMode' in changes) account.furyMode = changes.furyMode;
     if (typeof changes.bagsEnabled === 'boolean') {
       account.bagsEnabled = changes.bagsEnabled;
       account.inventoryMode = changes.bagsEnabled ? 'dismantle' : 'off';

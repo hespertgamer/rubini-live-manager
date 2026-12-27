@@ -12,8 +12,13 @@
   <header class="app-header">
     <div class="brand"><img src="./assets/rubini-logo.svg" alt="Rubini"><span>Live Manager</span></div>
     <div class="header-tools"><span class="local-badge"><i></i> Aplicativo local</span>
+      <button id="update-app" class="secondary" type="button" hidden>Atualizar</button>
       <button id="jump-terminal" class="secondary" type="button">Terminal</button></div>
   </header>
+  <div id="update-status" hidden>
+    <span role="status"></span>
+    <progress max="100" aria-label="Progresso da atualização"></progress>
+  </div>
   <main>
     <div class="page-heading"><div><p class="eyebrow">CENTRAL DE CONTROLE</p>
       <h1>Contas e automações</h1><p>Monitore suas sessões e configure cada conta.</p></div>
