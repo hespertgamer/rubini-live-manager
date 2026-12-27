@@ -34,9 +34,16 @@ test('interface alterna contas e seções sem reconstruir controles a cada atual
   };
   const accounts = ['a', 'b'].map(id => ({ id, displayName: id, furyEnabled: true,
     identity: { connected: true, nickname: id, characters: [], tierCatalog: [] } }));
+  const calls = [];
   const context = vm.createContext({ document, Intl, Date, Map, Set, JSON, setInterval() {},
-    window: { rubiniManager: { request: async route => route === 'accounts' ? accounts :
-      route === 'discovery' ? { status: 'Ativo' } : [] } } });
+    window: { rubiniManager: {
+      updateInfo: async () => ({ version: '1.0.2', canInstall: false }),
+      onUpdate() {},
+      request: async route => {
+        calls.push(route);
+        return route === 'accounts' ? accounts : route === 'discovery' ? { status: 'Ativo' } : [];
+      }
+    } } });
   vm.runInContext(await readFile(new URL('../public/app.js', import.meta.url), 'utf8'), context);
   await vm.runInContext('refresh()', context);
   const panel = nodes.get('#accounts').children[0];
@@ -50,4 +57,6 @@ test('interface alterna contas e seções sem reconstruir controles a cada atual
   assert.equal(tabs.children[1].textContent, 'Personagens');
   assert.equal(vm.runInContext('selectedId', context), 'b');
   assert.equal(vm.runInContext('activeTab', context), 'heroes');
+  await vm.runInContext("openBrowser('b')", context);
+  assert.equal(calls.at(-1), 'accounts/b/open');
 });

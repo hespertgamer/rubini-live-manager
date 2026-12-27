@@ -32,8 +32,8 @@ async function getJson(port, route) {
 // Read only the top-level Chrome processes. Command lines are never logged.
 export function parseChromeProcess(commandLine) {
   if (typeof commandLine !== 'string' || /(?:^|\s)"?--type=/.test(commandLine)) return null;
-  const profile = /(?:^|\s)(?:"--user-data-dir=([^"]+)"|--user-data-dir="([^"]+)"|--user-data-dir=([^\s"]+))(?=\s|$)/i.exec(commandLine);
-  const port = /(?:^|\s)"?--remote-debugging-port=(\d+)"?(?=\s|$)/i.exec(commandLine);
+  const profile = /(?:^|\s)(?:"--user-data-dir=([^"]+)"|--user-data-dir(?:=|\s+)(?:"([^"]+)"|([^\s"]+)))(?=\s|$)/i.exec(commandLine);
+  const port = /(?:^|\s)"?--remote-debugging-port(?:=|\s+)"?(\d+)"?(?=\s|$)/i.exec(commandLine);
   if (!profile) return null;
   return { profile: profile[1] || profile[2] || profile[3], port: port ? Number(port[1]) : null };
 }
@@ -43,7 +43,7 @@ async function chromeProcesses() {
   if (!snapshot || Date.now() - snapshotAt > 5000) {
     snapshotAt = Date.now();
     snapshot = execFileAsync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command',
-      "Get-CimInstance Win32_Process -Filter \"Name = 'chrome.exe' OR Name = 'brave.exe'\" -ErrorAction Stop | Where-Object { $_.CommandLine -and $_.CommandLine -notmatch '--type=' } | ForEach-Object { $_.CommandLine }"],
+      "[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false); Get-CimInstance Win32_Process -Filter \"Name = 'chrome.exe'\" -ErrorAction Stop | Where-Object { $_.CommandLine -and $_.CommandLine -notmatch '--type=' } | ForEach-Object { $_.CommandLine }"],
       { windowsHide: true, timeout: 10000, maxBuffer: 1024 * 1024 })
       .then(({ stdout }) => stdout.split(/\r?\n/).filter(Boolean).filter(line => !/(?:^|\s)"?--type=/i.test(line))
         .map(line => ({ parsed: parseChromeProcess(line) })))
@@ -60,16 +60,15 @@ export async function isProfileRunning(profile) {
 export function profileKey(profile) { return path.resolve(profile).toLowerCase(); }
 
 // Only inspect explicit Chrome profiles with a DevTools endpoint.
-export async function discoverChromeProfiles() {
-  const processes = await chromeProcesses();
-  if (!processes) return { profiles: [], unavailable: true, normalCount: 0 };
+export async function discoverChromeProfiles({ processes = chromeProcesses, readPort = activePort } = {}) {
+  const entries = await processes();
+  if (!entries) return { profiles: [], unavailable: true };
   const profiles = new Map();
-  let normalCount = 0;
-  for (const { parsed } of processes) {
-    if (!parsed?.port && parsed?.port !== 0) { normalCount++; continue; }
+  for (const { parsed } of entries) {
+    if (!parsed || (parsed.port == null && !await readPort(parsed.profile))) continue;
     profiles.set(profileKey(parsed.profile), parsed.profile);
   }
-  return { profiles: [...profiles.values()], unavailable: false, normalCount };
+  return { profiles: [...profiles.values()], unavailable: false };
 }
 
 async function activePort(profile) {
@@ -87,8 +86,10 @@ async function debugEndpoint(profile) {
     if (!port || port > 65535) return null;
     try {
       const version = await getJson(port, '/json/version');
+      if (!/^Chrome\//.test(version.Browser)) return null;
       const url = new URL(version.webSocketDebuggerUrl);
-      if (url.protocol !== 'ws:' || Number(url.port) !== port || !url.pathname.startsWith('/devtools/browser/') ||
+      if (url.protocol !== 'ws:' || !['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname) ||
+          Number(url.port) !== port || !url.pathname.startsWith('/devtools/browser/') ||
           (expectedPath && url.pathname !== expectedPath)) return null;
       return { port, browserPath: url.pathname };
     } catch { return null; }
@@ -102,16 +103,11 @@ async function debugEndpoint(profile) {
   const browser = processes?.find(p => p.parsed && sameProfile(p.parsed.profile, profile) && p.parsed.port > 0)?.parsed;
   return browser ? verify(browser.port) : null;
 }
-export async function hasDebugProfile(profile) { return !!(await debugEndpoint(profile)); }
 export async function inspectProfileTargets(profile) {
   const endpoint = await debugEndpoint(profile);
-  if (!endpoint) return { pages: [], recoveryPages: [], baiak: false };
+  if (!endpoint) return { pages: [], recoveryPages: [], connected: false };
   try {
     const targets = await getJson(endpoint.port, '/json/list');
-    const baiak = targets.some(target => {
-      try { return target.type === 'page' && new URL(target.url).hostname === 'play.baiakidle.com'; }
-      catch { return false; }
-    });
     const recoveryPages = targets.flatMap(page => {
       if (page.type !== 'page' || !page.webSocketDebuggerUrl) return [];
       try {
@@ -126,8 +122,8 @@ export async function inspectProfileTargets(profile) {
       } catch { return []; }
     });
     const pages = recoveryPages.filter(page => isGamePage(page.url)).map(page => page.socket);
-    return { pages, recoveryPages, baiak };
-  } catch { return { pages: [], recoveryPages: [], baiak: false }; }
+    return { pages, recoveryPages, connected: true };
+  } catch { return { pages: [], recoveryPages: [], connected: true }; }
 }
 export async function findProfilePages(profile) { return (await inspectProfileTargets(profile)).pages; }
 export async function findProfilePage(profile) { return (await findProfilePages(profile))[0] ?? null; }
@@ -159,16 +155,16 @@ export function pageCommand(socketUrl, method, params = {}) {
   });
 }
 
-async function launch(profile, debug) {
+async function launch(profile) {
   await mkdir(profile, { recursive: true });
   const executable = await findChrome();
   const args = [`--user-data-dir=${profile}`, '--no-first-run', '--no-default-browser-check'];
-  if (debug) args.push('--remote-debugging-port=0', '--remote-debugging-address=127.0.0.1');
+  args.push('--remote-debugging-port=0', '--remote-debugging-address=127.0.0.1');
   args.push('--restore-last-session', GAME_URL);
   await new Promise((resolve, reject) => {
     const child = spawn(executable, args, { detached: true, stdio: 'ignore' });
     child.once('error', reject);
-    child.once('spawn', () => { child.unref(); resolve(); });
+    child.once('spawn', () => { snapshot = null; child.unref(); resolve(); });
   });
 }
 // Close only the manager's Chrome profile through the normal window-close flow.
@@ -180,7 +176,7 @@ $expected = [IO.Path]::GetFullPath($env:RUBINI_CLOSE_PROFILE).TrimEnd('\\')
 $matches = @(Get-CimInstance Win32_Process -Filter "Name = 'chrome.exe'" | Where-Object {
   $line = $_.CommandLine
   if (!$line -or $line -match '(?:^|\\s)"?--type=') { return $false }
-  $m = [regex]::Match($line, '(?:^|\\s)(?:"--user-data-dir=([^"]+)"|--user-data-dir="([^"]+)"|--user-data-dir=([^\\s"]+))(?=\\s|$)')
+  $m = [regex]::Match($line, '(?:^|\\s)(?:"--user-data-dir=([^"]+)"|--user-data-dir(?:=|\\s+)(?:"([^"]+)"|([^\\s"]+)))(?=\\s|$)')
   if (!$m.Success) { return $false }
   $dir = $m.Groups[1].Value + $m.Groups[2].Value + $m.Groups[3].Value
   [string]::Equals([IO.Path]::GetFullPath($dir).TrimEnd('\\'), $expected, [StringComparison]::OrdinalIgnoreCase)
@@ -231,7 +227,7 @@ export async function openProfile(profile, restart = false, dependencies = {}) {
   const isRunning = await running(profile);
   if (isRunning && !restart) return { requiresRestart: true };
   if (restart && isRunning !== false) await close(profile);
-  await start(profile, true);
+  await start(profile);
   const ready = await waitForEndpoint(profile);
   if (!ready) {
     if (!restart) return { requiresRestart: true };
@@ -287,16 +283,6 @@ function bringPageToFront(socketUrl) {
     socket.addEventListener('close', () => finish(new Error('DevTools encerrado.')));
   });
 }
-export async function openLoginProfile(profile, restart = false) {
-  if (await hasDebugProfile(profile)) {
-    if (!restart) return { requiresRestart: true };
-    await closeChromeProfile(profile);
-  }
-  // A normal instance forwards the URL to the existing profile.
-  await launch(profile, false);
-  return { ok: true };
-}
-
 export function evaluatePage(socketUrl, expression, { awaitPromise = false, timeout = 5000 } = {}) {
   return new Promise((resolve, reject) => {
     const socket = new WebSocket(socketUrl);

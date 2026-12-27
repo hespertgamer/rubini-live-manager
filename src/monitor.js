@@ -1,4 +1,4 @@
-import { findProfilePages, inspectProfileTargets, hasDebugProfile, evaluatePage, openProfile, openLoginProfile, isProfileRunning, discoverChromeProfiles } from './chrome.js';
+import { findProfilePages, inspectProfileTargets, evaluatePage, openProfile, isProfileRunning, discoverChromeProfiles } from './chrome.js';
 import { findFuryButton } from './fury.js';
 import { furyWatcherExpression } from './fury-action.js';
 import { identityExpression, mapGameScreen } from './telemetry.js';
@@ -64,15 +64,14 @@ export class FuryMonitor {
   }
   async scan() {
     try {
-      const { profiles, unavailable, normalCount } = await discoverChromeProfiles();
+      const { profiles, unavailable } = await discoverChromeProfiles();
       if (unavailable) {
         this.discovery = { status: 'Não foi possível listar os processos Chrome.', imported: 0 };
         return this.discovery;
       }
-      let imported = 0, baiakProfiles = 0, rubiniPages = 0;
+      let imported = 0, rubiniPages = 0;
       for (const profile of profiles) {
         const targets = await inspectProfileTargets(profile);
-        if (targets.baiak) baiakProfiles++;
         rubiniPages += targets.pages.length;
         for (const page of targets.pages) {
           let identity;
@@ -83,11 +82,7 @@ export class FuryMonitor {
           imported += this.store.accounts.length - before;
         }
       }
-      const details = [];
-      if (baiakProfiles) details.push(`${baiakProfiles} perfil(is) DevTools com Baiak Idle`);
-      details.push(`${rubiniPages} aba(s) Rubini`);
-      if (normalCount) details.push('há navegadores sem DevTools');
-      this.discovery = { status: 'Busca concluída · ' + details.join(' · ') + '.', imported };
+      this.discovery = { status: `Busca concluída · ${rubiniPages} aba(s) Rubini no Chrome.`, imported };
     } catch (error) {
       this.discovery = { status: 'Falha na busca: ' + error.message, imported: 0 };
     }
@@ -316,26 +311,18 @@ export class FuryMonitor {
   async open(id, restart = false) {
     const account = this.store.get(id);
     if (account.source === 'discovered') {
-      if ((await findProfilePages(this.profile(id))).length) return;
+      if ((await findProfilePages(this.profile(id))).length) return { ok: true };
       throw new Error('Abra o perfil original no Chrome com DevTools para retomar a sessão importada.');
     }
     if (this.busy.has('open:' + id)) return;
     this.busy.add('open:' + id);
     try {
       const result = await openProfile(this.profile(id), restart);
-      if (!result.requiresRestart) this.state(id).status = 'Abrindo Chrome';
+      if (!result.requiresRestart) this.state(id).status = 'Chrome conectado · aguardando login';
       if (!result.requiresRestart) await this.logAction(id, 'open_browser');
       return result;
     }
     finally { this.busy.delete('open:' + id); }
-  }
-  async login(id, restart = false) {
-    if (this.store.get(id).source === 'discovered')
-      throw new Error('Faça login no perfil original do Chrome.');
-    const result = await openLoginProfile(this.profile(id), restart);
-    if (!result.requiresRestart) this.state(id).status = 'Login manual';
-    if (!result.requiresRestart) await this.logAction(id, 'login_browser');
-    return result;
   }
   async tick(id) {
     if (this.removing.has(id)) return;
@@ -344,7 +331,7 @@ export class FuryMonitor {
     const state = this.state(id);
     try {
       const account = this.store.get(id);
-      const pages = await findProfilePages(this.profile(id));
+      const { pages, connected } = await inspectProfileTargets(this.profile(id));
       state.identity = null;
       state.mapping = null;
       let page, identity;
@@ -361,10 +348,9 @@ export class FuryMonitor {
         if (account.recoveryEnabled === false) this.recovery.clear(id);
         if (state.recovery) { state.status = state.recovery; return; }
         if (pages.length) { state.status = 'Aguardando login da conta associada'; return; }
-        const debug = await hasDebugProfile(this.profile(id));
-        const running = debug ? true : await isProfileRunning(this.profile(id));
-        state.status = debug ? 'Aguardando página do jogo' : running === true
-          ? 'Chrome sem DevTools · feche e abra pelo manager' : 'Aguardando Chrome';
+        const running = connected ? true : await isProfileRunning(this.profile(id));
+        state.status = connected ? 'Aguardando página do jogo' : running === true
+          ? 'Aguardando conexão · use Abrir Chrome para reconectar' : 'Aguardando Chrome';
         return;
       }
       if (!account.gameNickname) await this.store.importSession(this.profile(id), identity.nickname);

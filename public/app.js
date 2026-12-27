@@ -77,10 +77,10 @@ function button(label, action, className = 'secondary') {
   return node;
 }
 async function openBrowser(id) {
-  const route = 'accounts/' + id + '/login';
+  const route = 'accounts/' + id + '/open';
   const result = await api(route, {});
   if (!result?.requiresRestart) return;
-  const message = 'Fechar este perfil Chrome normalmente e reabrir para login?';
+  const message = 'O perfil está aberto sem conexão com o manager. Fechar e reabrir este perfil do Chrome com DevTools?';
   if (await ask(message)) await api(route, { restart: true });
 }
 function setting(account, title, key, description, warning = false) {

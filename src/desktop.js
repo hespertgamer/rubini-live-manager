@@ -39,8 +39,7 @@ if (!app.requestSingleInstanceLock()) {
       const [, id, action] = match;
       if (action === 'loot') return monitor.searchLoot(id, body);
       if (action === 'history') { store.get(id); return history.list(id, body); }
-      if (action === 'open') return monitor.open(id, body.restart === true);
-      if (action === 'login') return monitor.login(id, body.restart === true);
+      if (action === 'open' || action === 'login') return monitor.open(id, body.restart === true);
       if (action === 'update') {
         const previous = inventoryMode(store.get(id));
         if (('inventoryMode' in body || 'bagsEnabled' in body) && monitor.bagBusy.has(id))
@@ -74,7 +73,7 @@ if (!app.requestSingleInstanceLock()) {
     await window.loadFile(path.join(root, 'public/index.html'));
     monitor.start();
     if (process.argv.includes('--open-first') && store.accounts[0])
-      await monitor.login(store.accounts[0].id).catch(console.error);
+      await monitor.open(store.accounts[0].id).catch(console.error);
   }).catch((error) => { console.error(error); app.quit(); });
   app.on('before-quit', () => { monitor?.stop(); });
   app.on('window-all-closed', () => app.quit());

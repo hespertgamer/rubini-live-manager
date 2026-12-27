@@ -10,11 +10,9 @@ Cada cadastro usa um perfil permanente em `data/profiles-chrome/<id>`. Cookies e
 
 O manager busca automaticamente, a cada 20 segundos, perfis Chrome abertos com DevTools e páginas Rubini autenticadas. Use **Buscar sessões abertas** para solicitar uma busca imediata. Perfis encontrados são associados pelo caminho e pelo nickname, sem copiar cookies ou credenciais. O monitor acompanha as abas importadas enquanto estiver aberto. Se um cadastro importado for removido, ele não será recriado automaticamente.
 
-O Chrome comum, aberto sem DevTools, não disponibiliza sua sessão ao manager. Nesse caso a busca informa a limitação. Para um perfil gerenciado, feche o Chrome normalmente e use **Abrir Chrome**. Para perfis externos, a descoberta exige que o Chrome original já esteja aberto com DevTools e um diretório de dados explícito.
+Use **Abrir Chrome** para iniciar o perfil da conta com depuração remota e faça login na janela aberta. Se o perfil já estiver aberto sem conexão, o manager pede autorização para fechar e reabrir somente esse perfil. A abertura é confirmada após verificar a conexão com o Chrome.
 
-Se o login da Twitch falhar no Chrome monitorado, feche normalmente o Chrome desse perfil, clique em **Login manual** e faça login. Ao terminar, feche as janelas desse perfil e clique em **Abrir Chrome**. O login manual usa o mesmo perfil. O site pode expirar ou revogar a sessão.
-
-Um Chrome já aberto sem DevTools não aceita uma conexão DevTools posterior. O manager informa essa condição. Feche normalmente a janela desse perfil e use **Abrir Chrome** para iniciar o monitoramento. O manager não encerra processos do navegador automaticamente.
+Para importar uma sessão externa, use um diretório de dados dedicado e habilite a depuração remota do Chrome. Abrir o painel DevTools com F12 não habilita essa conexão. A busca considera apenas as páginas do Rubini.
 
 ## Reconexão em manutenção
 
