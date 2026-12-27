@@ -1,15 +1,35 @@
 const list = document.querySelector('#accounts');
 const errorBox = document.querySelector('#error');
 const create = document.querySelector('#create');
-window.rubiniManager.canUpdate().then(enabled => {
-  if (!enabled) return;
+window.rubiniManager.updateInfo().then(({ version, canInstall }) => {
+  document.querySelector('#app-version').textContent = 'Versão ' + version;
   const button = document.querySelector('#update-app');
   const status = document.querySelector('#update-status');
   const progress = status.querySelector('progress');
   button.hidden = false;
-  button.onclick = () => window.rubiniManager.update();
+  button.onclick = async () => {
+    if (canInstall) {
+      window.rubiniManager.update();
+      return;
+    }
+    button.disabled = true;
+    status.hidden = false;
+    status.querySelector('span').textContent = 'Consultando releases…';
+    progress.hidden = true;
+    try {
+      const latest = await window.rubiniManager.checkLocal();
+      status.querySelector('span').textContent = latest.version === version
+        ? 'Versão atualizada (' + version + ')'
+        : 'Última release: ' + latest.version + '. Para atualizar, use o aplicativo instalado.';
+    } catch {
+      status.querySelector('span').textContent = 'Não foi possível consultar atualizações.';
+    } finally {
+      button.disabled = false;
+    }
+  };
   window.rubiniManager.onUpdate(({ message, percent, busy }) => {
     button.disabled = busy;
+    button.textContent = 'Verificar atualizações';
     status.hidden = false;
     status.querySelector('span').textContent = percent == null ? message : message + ' ' + percent + '%';
     progress.hidden = !busy;

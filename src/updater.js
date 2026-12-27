@@ -3,7 +3,18 @@ import updater from 'electron-updater';
 
 export function registerUpdater(window) {
   const enabled = app.isPackaged && process.platform === 'win32';
-  ipcMain.handle('updater:available', () => enabled);
+  ipcMain.handle('updater:info', () => ({ version: app.getVersion(), canInstall: enabled }));
+  ipcMain.handle('updater:check-local', async event => {
+    if (event.sender !== window.webContents || event.senderFrame !== window.webContents.mainFrame)
+      throw new Error('Acesso negado.');
+    const response = await fetch('https://api.github.com/repos/hespertgamer/rubini-live-manager/releases/latest', {
+      headers: { Accept: 'application/vnd.github+json' },
+      signal: AbortSignal.timeout(15000)
+    });
+    if (!response.ok) throw new Error('Não foi possível consultar a release.');
+    const release = await response.json();
+    return { version: release.tag_name.replace(/^v/, '') };
+  });
   if (!enabled) return;
   const { autoUpdater } = updater;
   autoUpdater.autoDownload = false;
