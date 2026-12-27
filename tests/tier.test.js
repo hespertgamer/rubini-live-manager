@@ -3,6 +3,114 @@ import assert from 'node:assert/strict';
 import vm from 'node:vm';
 import { tierExpression, tierAttemptKey, validTierSelections } from '../src/tier.js';
 import { bagExpression } from '../src/bags.js';
+import { gameWatcherExpression } from '../src/fury-action.js';
+
+test('Fury e auto tier compartilham a leitura de 50 ms e aguardam a resposta da forja', async () => {
+  const f = fixture();
+  const settings = { enabled: true, nickname: 'conta', selections: [{ hero: 'Knight', slot: 0 }] };
+  const timers = [];
+  f.context.setInterval = (callback, delay) => timers.push({ callback, delay });
+  f.context.clearInterval = () => {};
+  f.game.v.golpe = { pronto: true };
+  f.item.pode_subir_tier = false;
+  f.item.falhas_tier = 0;
+  let resolve;
+  f.game.cmd = command => {
+    f.commands.push(command);
+    if (command.tipo === 'usar_golpe') return { ok: true };
+    return { pendente: true, quandoChegar: callback => { resolve = callback; } };
+  };
+  const sync = () => vm.runInNewContext(gameWatcherExpression(settings), f.context);
+  sync();
+  sync();
+  assert.equal(timers.length, 1);
+  assert.equal(timers[0].delay, 50);
+  const tick = timers[0].callback;
+  assert.equal(f.commands.length, 1);
+  f.item.pode_subir_tier = true;
+  f.context.window.__rubiniGame.inventoryBusy = true;
+  tick();
+  assert.equal(f.commands.length, 1);
+  f.context.window.__rubiniGame.inventoryBusy = false;
+  tick();
+  tick();
+  assert.equal(f.commands.length, 2);
+  assert.equal(f.commands[1].gasta, 21);
+  resolve({ ok: true, eventos: [{ tipo: 'tier_falhou', id: 10 }] });
+  await new Promise(setImmediate);
+  assert.equal(sync().tierResults[0].outcome, 'tier_falhou');
+  assert.equal(f.commands.length, 3);
+  tick();
+  assert.equal(f.commands.length, 3);
+  resolve({ ok: true, eventos: [{ tipo: 'tier_subiu', id: 10 }] });
+  await new Promise(setImmediate);
+  tick();
+  assert.equal(f.commands.length, 3);
+  settings.enabled = false;
+  settings.selections = [];
+  sync();
+  assert.equal(f.context.window.__rubiniGame.timer, null);
+});
+
+test('repete falhas, espera os dois saldos e para sem cópia ou no tier 10', async () => {
+  const f = fixture();
+  const settings = { enabled: false, nickname: 'conta', selections: [{ hero: 'Knight', slot: 0 }] };
+  const sync = () => vm.runInNewContext(gameWatcherExpression(settings), f.context);
+  f.context.setInterval = () => 1;
+  f.context.clearInterval = () => {};
+  const balance = f.game.e.conta = { moedas: 40, po: 10 };
+  const roll = f.game.cmd;
+  f.game.cmd = command => {
+    balance.moedas -= 20;
+    balance.po -= 5;
+    return roll(command);
+  };
+  sync();
+  const tick = async () => {
+    await new Promise(setImmediate);
+    return sync();
+  };
+  await tick();
+  assert.match((await tick()).tierStatus, /moedas e pó/);
+  assert.equal(f.commands.length, 2);
+  balance.moedas = 20;
+  await tick();
+  assert.equal(f.commands.length, 2);
+  balance.po = 5;
+  await tick();
+  assert.equal(f.commands.length, 3);
+  balance.moedas = 20;
+  balance.po = 5;
+  f.game.v.bolsa.pop();
+  await tick();
+  assert.equal(f.commands.length, 3);
+  f.game.v.bolsa.push({ id: 21 });
+  f.item.tier = 10;
+  assert.match((await tick()).tierStatus, /Tier 10/);
+  assert.equal(f.commands.length, 3);
+});
+
+test('recusa por saldo aguarda reposição e resposta incerta não gera gasto repetido', async () => {
+  const f = fixture();
+  f.context.setInterval = () => 1;
+  f.game.e.conta = { moedas: 20, po: 5 };
+  f.game.cmd = command => {
+    f.commands.push(command);
+    return f.commands.length === 1 ? { ok: false, motivo: 'sem_po' } : { ok: true };
+  };
+  const sync = () => vm.runInNewContext(gameWatcherExpression({
+    nickname: 'conta', selections: [{ hero: 'Knight', slot: 0 }]
+  }), f.context);
+  sync();
+  await new Promise(setImmediate);
+  assert.match(sync().tierStatus, /Aguardando pó/);
+  assert.equal(f.commands.length, 1);
+  f.game.e.conta.po++;
+  sync();
+  await new Promise(setImmediate);
+  sync();
+  assert.equal(f.commands.length, 2);
+});
 
 function fixture() {
   const item = { id: 10, tier: 2, pode_subir_tier: true, proximo_tier: { tier: 3 },
@@ -54,6 +162,99 @@ test('inventário reserva cópias de tier antes de vender ou desmontar', async (
   const f = fixture();
   const result = await vm.runInNewContext(bagExpression('inspect', [{ hero: 'Knight', slot: 0 }]), f.context);
   assert.equal(result.eligible, 0);
+});
+
+test('libera cópias para venda e desmanche ao atingir tier 10 no Auto tier', async () => {
+  const { context, game, item } = fixture();
+  const helmet = { id: 'helmet', name: 'Capacete' };
+  game.config = { itens: { itens: [{ id: helmet.id, nome: helmet.name }] } };
+  item.nome = helmet.name;
+  game.v.bolsa = [{ id: 21, nome: helmet.name }];
+  const selections = [{ hero: 'Knight', slot: 0 }];
+  const rules = { allow: [], deny: [], tier10: false };
+  const inspect = rule => vm.runInNewContext(bagExpression('inspect', selections, rule), context);
+  assert.equal((await inspect(rules)).eligible, 0);
+  item.tier = 10;
+  assert.equal((await inspect(rules)).eligible, 1);
+  assert.equal((await inspect({ ...rules, deny: [helmet] })).eligible, 0);
+  game.v.herois.Mage = { equip: [{ item: { id: 11, nome: helmet.name, tier: 9 } }] };
+  game.e.herois.Mage = { equip: [{ id: 11 }] };
+  assert.equal((await inspect(rules)).eligible, 0);
+});
+
+test('venda e desmanche aplicam suas listas à inspeção e ao lote de cópias', async () => {
+  const { context, game, item } = fixture();
+  const helmet = { id: 'helmet', name: 'Capacete' };
+  const boots = { id: 'boots', name: 'Botas' };
+  game.config = { itens: { itens: [helmet, boots].map(({ id, name }) => ({ id, nome: name })) } };
+  item.nome = helmet.name;
+  game.v.bolsa = [
+    { id: 20, nome: helmet.name }, { id: 21, nome: helmet.name, travado: true },
+    { id: 22, nome: boots.name }, { id: 23, nome: helmet.name, unico: true },
+    { id: 24, nome: helmet.name, escondida: true }, { id: 25, nome: 'Desconhecido' }
+  ];
+  const { RI, MotorRubiniIdle: motor } = context.document.querySelectorAll()[0].contentWindow;
+  const batches = [];
+  motor.previaDaSelecao = (_n, _config, _e, { ids }) => ({ ok: true, ids });
+  RI.item.tiraOLote = (_game, selected, dismantle) => {
+    batches.push(Array.from(selected, entry => entry.id));
+    const tipo = dismantle ? 'desmanchar_lista' : 'vender_lista';
+    for (const listener of RI.ouvintesDeComando) listener({ tipo }, { ok: true }, game);
+  };
+  const sell = { allow: [helmet], deny: [boots], tier10: false };
+  const dismantle = { allow: [], deny: [helmet], tier10: true };
+  const run = (action, rules, selections = []) =>
+    vm.runInNewContext(bagExpression(action, selections, rules), context);
+  assert.equal((await run('inspect', sell)).eligible, 1);
+  assert.equal((await run('sell', sell)).ok, true);
+  item.tier = 10;
+  assert.equal((await run('dismantle', dismantle)).ok, true);
+  assert.deepEqual(batches, [[20], [22]]);
+
+  game.config.itens.itens[0].grade = 'Legendary';
+  game.config.itens.itens[1].grade = 'legendary';
+  const grade = { grade: 'legendary' };
+  const sellGrade = { allow: [grade], deny: [boots], tier10: false };
+  assert.equal((await run('inspect', sellGrade)).eligible, 1);
+  assert.equal((await run('sell', sellGrade)).ok, true);
+  assert.deepEqual(batches.at(-1), [20]);
+  const protectGrade = { allow: [helmet], deny: [grade], tier10: true };
+  assert.equal((await run('inspect', protectGrade)).eligible, 0);
+  assert.equal((await run('dismantle', protectGrade)).skipped, true);
+
+  const tierRule = { ...sell, allow: [], tier10: true };
+  const selections = [{ hero: 'Knight', slot: 0 }];
+  assert.equal((await run('inspect', tierRule, selections)).eligible, 1);
+  game.v.herois.Mage = { equip: [{ item: { id: 11, nome: helmet.name, tier: 9 } }] };
+  game.e.herois.Mage = { equip: [{ id: 11 }] };
+  assert.equal((await run('inspect', tierRule, selections)).eligible, 0);
+  assert.equal((await run('inspect', sell, [{ hero: 'Mage', slot: 0 }])).eligible, 0);
+  motor.previaDaSelecao = () => ({ ok: true, ids: [21] });
+  assert.equal((await run('sell', sell)).ok, false);
+  assert.equal(batches.length, 3);
+});
+
+test('protege o rank escolhido e os superiores usando a raridade real da cópia', async () => {
+  const { context, game, item } = fixture();
+  game.config = { itens: { itens: [
+    { id: 'soulbastion', nome: 'Soulbastion', grade: 'dourado' },
+    { id: 'sword', nome: 'Espada', grade: 'epico' }
+  ] } };
+  item.base = 'soulbastion';
+  game.v.bolsa = [
+    { id: 20, base: 'soulbastion', raridade: 'dourado' },
+    { id: 21, base: 'sword', raridade: 'sanguine' },
+    { id: 22, base: 'sword', raridade: 'grand_sanguine' },
+    { id: 23, base: 'sword', raridade: 'epico' },
+    { id: 24, base: 'sword', raridade: 'desconhecida' }
+  ];
+  const inspect = async deny => (await vm.runInNewContext(bagExpression('inspect', [], {
+    allow: [{ id: 'soulbastion', name: 'Soulbastion' }], deny, tier10: true
+  }), context)).eligible;
+  assert.equal(await inspect([{ grade: 'dourado' }]), 1);
+  assert.equal(await inspect([{ grade: 'legendary' }]), 1);
+  assert.equal(await inspect([{ grade: 'sanguine' }, { grade: 'epico' }]), 0);
+  assert.equal(await inspect([{ grade: 'grand_sanguine' }]), 3);
 });
 
 test('explica ausência de cópia e não registra envio quando a peça muda', async () => {

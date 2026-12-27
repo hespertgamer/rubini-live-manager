@@ -4,7 +4,9 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import vm from 'node:vm';
-import { AccountStore } from '../src/accounts.js';
+import { AccountStore, huntMode } from '../src/accounts.js';
+import { HuntMonitor, HUNT_INTERVAL_MS } from '../src/hunt.js';
+import { FuryMonitor } from '../src/monitor.js';
 import { isGamePage, parseChromeProcess } from '../src/chrome.js';
 import { furyExpression } from '../src/fury.js';
 import { activateFuryExpression } from '../src/fury-action.js';
@@ -20,6 +22,26 @@ test('cadastro persiste contas e preferências', async () => {
     await store.update(account.id, { furyEnabled: false, displayName: 'Renomeada' });
     await store.update(account.id, { bagThreshold: 35 });
     await store.update(account.id, { inventoryMode: 'sell' });
+    const priorities = [['dano', 'xp'], [], ['sorte'], ['slot']];
+    await store.saveLegacyPriorities(account.id, priorities);
+    await assert.rejects(store.saveLegacyPriorities(account.id, [['xp'], ['xp'], [], []]));
+    await assert.rejects(store.saveLegacyPriorities(account.id, [['invalid'], [], [], []]));
+    const boots = { id: 'boots', name: 'Botas' };
+    const inventoryRules = {
+      sell: { allow: [boots], deny: [], tier10: true },
+      dismantle: { allow: [], deny: [boots, { grade: 'legendary' }], tier10: false }
+    };
+    await store.update(account.id, { inventoryRules });
+    await assert.rejects(store.update(account.id, {
+      inventoryRules: { sell: { allow: [boots], deny: [boots], tier10: false } }
+    }));
+    const grade = { grade: 'legendary' };
+    await assert.rejects(store.update(account.id, {
+      inventoryRules: { sell: { allow: [grade], deny: [grade], tier10: false } }
+    }));
+    for (const huntMode of ['bag', 'gold', 'exp']) await store.update(account.id, { huntMode });
+    await assert.rejects(store.update(account.id, { huntMode: 'loot' }));
+    assert.equal(huntMode({ bestiaryEnabled: true }), 'bestiary');
     assert.equal(store.get(account.id).bagsEnabled, true);
     await assert.rejects(store.update(account.id, { inventoryMode: 'both' }));
     await assert.rejects(store.update(account.id, { bagThreshold: 0 }));
@@ -28,11 +50,174 @@ test('cadastro persiste contas e preferências', async () => {
     assert.equal(restored.get(account.id).furyEnabled, false);
     assert.equal(restored.get(account.id).bagThreshold, 35);
     assert.equal(restored.get(account.id).inventoryMode, 'sell');
+    assert.deepEqual(restored.get(account.id).legacyPriorities, priorities);
+    await restored.saveLegacyPriorities(account.id, [[], [], [], []]);
+    assert.deepEqual((await new AccountStore(directory).load()).get(account.id).legacyPriorities, [[], [], [], []]);
+    assert.deepEqual(restored.get(account.id).inventoryRules, inventoryRules);
+    assert.equal(huntMode(restored.get(account.id)), 'exp');
     await restored.update(account.id, { inventoryMode: 'dismantle' });
     assert.equal(restored.get(account.id).inventoryMode, 'dismantle');
     await restored.remove(account.id);
     assert.equal((await new AccountStore(directory).load()).accounts.length, 0);
   } finally { await rm(directory, { recursive: true, force: true }); }
+});
+
+test('renova a Coruja até o limite e pausa as compras em Por Bag', async () => {
+  const account = { gameNickname: 'Conta', huntMode: 'bag' };
+  const owl = { id: 'xp', pode: true, resta_s: 0, preco: 56000 };
+  const game = {
+    e: { conta: { moedas: 553000 }, bencaos: { xp: 0 } },
+    v: { bencaos: { aberta: true, dura_s: 3600, teto_s: 14400, lista: [{ id: 'sorte', pode: true }, owl] } },
+    cmd(payload) {
+      assert.equal(payload.tipo, 'comprar_bencao');
+      assert.equal(payload.id, 'xp');
+      this.e.conta.moedas -= owl.preco;
+      this.e.bencaos.xp += 3600;
+      owl.resta_s = this.e.bencaos.xp;
+      owl.pode = owl.resta_s < 14400;
+      return { pendente: true, quandoChegar: callback => callback({ ok: true,
+        eventos: [{ tipo: 'bencao_comprada', id: 'xp', moedas: owl.preco, resta_s: owl.resta_s }] }) };
+    }
+  };
+  const context = { URL, location: { origin: 'https://rubini.live', pathname: '/jogos/', href: 'https://rubini.live/jogos/' },
+    window: { SITE: { estadoDaSessao: () => ({ logado: true, nick: 'Conta' }) } },
+    document: { querySelectorAll: () => [{ src: '/jogo/jogo.html', contentWindow: { RI: { jogo: game } } }] } };
+  const history = [];
+  const monitor = new FuryMonitor({ get: () => account }, { action: (...args) => history.push(args) });
+  const state = {};
+  const tick = async () => {
+    state.identity = vm.runInNewContext(identityExpression, context);
+    await monitor.runOwl('a', 'page', state, (_page, expr) => vm.runInNewContext(expr, context));
+  };
+  await tick();
+  assert.equal(game.e.bencaos.xp, 0);
+  for (const mode of ['off', 'gold', 'bestiary', 'exp']) {
+    account.huntMode = mode;
+    await tick();
+  }
+  assert.equal(game.e.bencaos.xp, 14400);
+  assert.equal(game.e.conta.moedas, 329000);
+  assert.equal(history.length, 4);
+  assert.equal(history.at(-1)[3].seconds, 14400);
+  await tick();
+  assert.equal(history.length, 4);
+  owl.pode = true;
+  await tick();
+  assert.equal(history.length, 4);
+  game.e.bencaos.xp = owl.resta_s = 10500;
+  account.huntMode = 'bag';
+  await tick();
+  assert.equal(game.e.bencaos.xp, 10500);
+  account.huntMode = 'exp';
+  await tick();
+  assert.equal(game.e.bencaos.xp, 14100);
+  game.e.bencaos.xp = owl.resta_s = 0;
+  game.e.conta.moedas = 55999;
+  owl.pode = true;
+  await tick();
+  assert.equal(game.e.bencaos.xp, 0);
+  game.e.conta.moedas = 56000;
+  account.gameNickname = 'Outra';
+  await tick();
+  assert.equal(game.e.bencaos.xp, 0);
+});
+
+test('hunts por EXP, Gold e Bag reavaliam a cada 30 minutos e trocam só quando necessário', async () => {
+  let clock = 1000, preferred = 12, goldPhase = 6, bagPhase = 9;
+  const commands = [], logs = [];
+  const account = { huntMode: 'exp', gameNickname: 'Conta' };
+  const game = {
+    N: { fases: { por_regiao: 10 }, frenesi: { maximo: 100 } },
+    e: { fase: { atual: 1, maxima: 12, auto: true }, frenesi: 0 },
+    v: { fase: { atual: 1 }, time: {}, ritmo: { xp: 100, bonus_de_xp: 0, moedas: 50, bonus_de_moedas: 0, bags: 1 } },
+    cmd(command) {
+      commands.push(command);
+      if (command.tipo === 'avancar_sozinho') this.e.fase.auto = command.ligado;
+      if (command.tipo === 'ir_para_fase') {
+        this.e.fase.atual = this.v.fase.atual = command.fase;
+        this.v.ritmo.xp = 200;
+      }
+      return { ok: true };
+    }
+  };
+  const listeners = [];
+  const frame = { src: '/jogo/jogo.html', contentWindow: { RI: { jogo: game, ouvintesDeEvento: listeners },
+    MotorRubiniIdle: { ritmoDaFase: (_n, _t, phase) => ({
+      xp: phase === preferred ? 200 : 50, moedas: phase === goldPhase ? 500 : 20, bags: phase === bagPhase ? 4 : 0
+    }) } } };
+  const context = { URL, setTimeout: () => 1, clearTimeout() {},
+    location: { origin: 'https://rubini.live', pathname: '/jogos/', href: 'https://rubini.live/jogos/' },
+    window: { SITE: { estadoDaSessao: () => ({ logado: true, nick: 'Conta' }) } },
+    document: { querySelectorAll: () => [frame] } };
+  const state = {};
+  const monitor = new HuntMonitor({ get: () => account, save: async () => {} }, (_page, expr) => vm.runInNewContext(expr, context),
+    (...args) => logs.push(args), () => clock);
+  const tick = () => monitor.tick('a', 'page', account, state);
+  await tick();
+  assert.deepEqual(JSON.parse(JSON.stringify(commands)), [
+    { tipo: 'avancar_sozinho', ligado: false }, { tipo: 'ir_para_fase', fase: 12 }
+  ]);
+  assert.equal(listeners.length, 0);
+  assert.equal(state.hunt.nextAt, clock + HUNT_INTERVAL_MS);
+  clock += HUNT_INTERVAL_MS;
+  await tick();
+  assert.equal(commands.length, 2);
+  preferred = 4;
+  game.v.ritmo.xp = 50;
+  clock += HUNT_INTERVAL_MS - 1;
+  await tick();
+  assert.equal(game.e.fase.atual, 12);
+  clock++;
+  await tick();
+  assert.equal(game.e.fase.atual, 4);
+  assert.equal(logs.length, 2);
+  account.huntMode = 'off';
+  await tick();
+  assert.equal(state.hunt, undefined);
+  account.huntMode = 'exp';
+  account.gameNickname = 'Outra';
+  await tick();
+  assert.equal(state.hunt.nextAt, undefined);
+  assert.equal(commands.length, 3);
+  account.gameNickname = 'Conta';
+  account.huntMode = 'bestiary';
+  game.v.bestiary = { regioes: [{ regiao: 1, aberta: true, monstros: [
+    { id: 'slime', proxima_marca: 10, falta: 5 }
+  ] }] };
+  await tick();
+  assert.equal(listeners.length, 1);
+  assert.equal(state.hunt, undefined);
+  assert.equal(state.bestiary.decision.target, 4);
+  account.huntMode = 'exp';
+  await tick();
+  assert.equal(listeners.length, 0);
+  assert.equal(state.bestiary, undefined);
+  assert.equal(state.hunt.nextAt, clock + HUNT_INTERVAL_MS);
+  assert.equal(commands.length, 3);
+  for (const [mode, phase, rate] of [['gold', 6, 500], ['bag', 9, 4]]) {
+    account.huntMode = mode;
+    await tick();
+    assert.equal(game.e.fase.atual, phase);
+    assert.equal(state.hunt.rate, rate);
+    assert.equal(logs.at(-1)[1], 'hunt_' + mode);
+    assert.equal(state.hunt.nextAt, clock + HUNT_INTERVAL_MS);
+    const field = mode === 'gold' ? 'moedas' : 'bags';
+    game.v.ritmo[field] = rate;
+    clock += HUNT_INTERVAL_MS;
+    await tick();
+    assert.equal(game.e.fase.atual, phase);
+    assert.equal(state.hunt.nextAt, clock + HUNT_INTERVAL_MS);
+    if (mode === 'gold') goldPhase = phase + 1;
+    else bagPhase = phase + 1;
+    game.v.ritmo[field] = 0;
+    clock += HUNT_INTERVAL_MS - 1;
+    await tick();
+    assert.equal(game.e.fase.atual, phase);
+    clock++;
+    await tick();
+    assert.equal(game.e.fase.atual, phase + 1);
+  }
+  assert.equal(commands.length, 7);
 });
 
 test('tentativa antiga só pode ser reavaliada uma vez', async () => {
@@ -97,6 +282,45 @@ test('identifica a conta e apenas os heróis nos espaços ativos', () => {
     { name: 'Knight', level: 42 }, { name: 'Druid', level: 31 }] });
   context.window.SITE.estadoDaSessao = () => ({ logado: false, nick: 'Antiga' });
   assert.equal(vm.runInNewContext(identityExpression, context).connected, false);
+});
+
+test('compara os três rendimentos em uma passagem pelas fases desbloqueadas sem trocar de fase', () => {
+  const game = {
+    N: { fases: { por_regiao: 2 }, frenesi: { maximo: 100 } },
+    e: { fase: { atual: 1, maxima: 3 }, frenesi: 40 },
+    v: { fase: { atual: 1 }, time: { herois: 2 }, ritmo: {
+      xp: 150, bonus_de_xp: 0.5, moedas: 50, bonus_de_moedas: 0.25, bags: 0.75
+    } },
+    cmd: () => assert.fail('A comparação deve ser somente leitura')
+  };
+  const visited = [];
+  const motor = { ritmoDaFase(numbers, team, phase, frenzy) {
+    assert.equal(numbers, game.N);
+    assert.equal(team, game.v.time);
+    assert.equal(frenzy, 0.4);
+    visited.push(phase);
+    return { xp: phase * 100, moedas: phase === 2 ? 200 : 50, bags: 0.5, vence: false };
+  } };
+  const frame = { src: '/jogo/jogo.html', contentWindow: { RI: { jogo: game }, MotorRubiniIdle: motor } };
+  const context = { URL, location: { origin: 'https://rubini.live', pathname: '/jogos/', href: 'https://rubini.live/jogos/' },
+    window: { SITE: { estadoDaSessao: () => ({ logado: true, nick: 'ContaTeste' }) } },
+    document: { querySelectorAll: () => [frame] } };
+  const read = () => JSON.parse(JSON.stringify(vm.runInNewContext(identityExpression, context)));
+  assert.deepEqual(read().hunts, {
+    current: 1, exp: { phase: 3, rate: 450, currentRate: 150 },
+    gold: { phase: 2, rate: 250, currentRate: 50 }, bag: { phase: 1, rate: 0.75, currentRate: 0.75 }
+  });
+  assert.deepEqual(visited, [2, 3]);
+  assert.equal(game.e.fase.atual, 1);
+  game.v.ritmo.xp = 450;
+  assert.equal(read().hunts.exp.phase, 1);
+  delete game.v.ritmo.bags;
+  assert.equal(read().hunts.bag, undefined);
+  assert.equal(read().hunts.gold.phase, 2);
+  motor.ritmoDaFase = () => { throw new Error('Dados indisponíveis'); };
+  const identity = read();
+  assert.equal(identity.connected, true);
+  assert.equal(identity.hunts, undefined);
 });
 
 test('identifica perfil e porta apenas no processo principal do Chrome', () => {

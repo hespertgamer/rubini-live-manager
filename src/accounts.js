@@ -2,13 +2,18 @@ import { randomUUID } from 'node:crypto';
 import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { profileKey } from './chrome.js';
-import { DEFAULT_BAG_THRESHOLD, validBagThreshold } from './bags.js';
+import { DEFAULT_BAG_THRESHOLD, validBagThreshold, validInventoryRules } from './bags.js';
 import { validTierSelections } from './tier.js';
 import { addEventCredit } from './events.js';
 import { validSampleRuns } from './bestiary.js';
+import { offlineBoard, validPriorities } from './legacy.js';
 
 export function inventoryMode(account) {
   return account.inventoryMode ?? (account.bagsEnabled ? 'dismantle' : 'off');
+}
+
+export function huntMode(account) {
+  return account.huntMode ?? (account.bestiaryEnabled ? 'bestiary' : 'off');
 }
 
 export class AccountStore {
@@ -98,8 +103,12 @@ export class AccountStore {
       throw new Error('Seleção de espaços inválida.');
     if ('bestiarySamples' in changes && !validSampleRuns(changes.bestiarySamples))
       throw new Error('Informe de 1 a 20 passagens para a média.');
+    if ('huntMode' in changes && !['off', 'exp', 'gold', 'bag', 'bestiary'].includes(changes.huntMode))
+      throw new Error('Modo de hunt inválido.');
     if ('inventoryMode' in changes && !['off', 'sell', 'dismantle'].includes(changes.inventoryMode))
       throw new Error('Modo de inventário inválido.');
+    if ('inventoryRules' in changes && !validInventoryRules(changes.inventoryRules))
+      throw new Error('Listas de inventário inválidas. Cada item só pode aparecer uma vez por ação.');
     if ('bagThreshold' in changes && !validBagThreshold(changes.bagThreshold))
       throw new Error('Informe um número inteiro entre 1 e 9999 para as bags.');
     if ('bagThreshold' in changes) account.bagThreshold = changes.bagThreshold;
@@ -120,15 +129,49 @@ export class AccountStore {
       account.bagsEnabled = changes.inventoryMode !== 'off';
     }
     if (typeof changes.recoveryEnabled === 'boolean') account.recoveryEnabled = changes.recoveryEnabled;
-    if (typeof changes.bestiaryEnabled === 'boolean') account.bestiaryEnabled = changes.bestiaryEnabled;
+    if ('huntMode' in changes || typeof changes.bestiaryEnabled === 'boolean') {
+      account.huntMode = changes.huntMode ?? (changes.bestiaryEnabled ? 'bestiary' : 'off');
+      delete account.bestiaryEnabled;
+    }
     if ('bestiarySamples' in changes) account.bestiarySamples = changes.bestiarySamples;
     if (typeof changes.eventsEnabled === 'boolean') account.eventsEnabled = changes.eventsEnabled;
     if (typeof changes.streamChestEnabled === 'boolean') account.streamChestEnabled = changes.streamChestEnabled;
     if (typeof changes.tierEnabled === 'boolean') account.tierEnabled = changes.tierEnabled;
     if ('tierSelections' in changes) account.tierSelections = changes.tierSelections;
+    const previousRules = account.inventoryRules;
+    if ('inventoryRules' in changes) account.inventoryRules = changes.inventoryRules;
     if (changes.resetTierAttempts === true) { account.tierAttempts = []; account.tierLegacyRechecked = []; }
-    await this.save();
+    try {
+      await this.save();
+    } catch (error) {
+      if ('inventoryRules' in changes && account.inventoryRules === changes.inventoryRules)
+        account.inventoryRules = previousRules;
+      throw error;
+    }
     return account;
+  }
+
+  async saveLegacyPriorities(id, priorities, board = offlineBoard) {
+    const account = this.get(id);
+    if (!validPriorities(priorities, board, true) || priorities.length !== 4)
+      throw new Error('Escolha cada status do Legacy Board em uma única prioridade.');
+    if (JSON.stringify(account.legacyPriorities) === JSON.stringify(priorities)) return;
+    const previous = account.legacyPriorities;
+    account.legacyPriorities = structuredClone(priorities);
+    try {
+      await this.save();
+    } catch (error) {
+      account.legacyPriorities = previous;
+      throw error;
+    }
+  }
+
+  async recordLegacySavings(id, savings) {
+    const account = this.get(id);
+    if (!Number.isFinite(savings) || savings < 0) throw new Error('Economia inválida.');
+    account.legacySavings = (account.legacySavings ?? 0) + savings;
+    await this.save();
+    return account.legacySavings;
   }
 
   async recordTierAttempt(id, key, retryLegacy = false) {

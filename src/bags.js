@@ -1,11 +1,34 @@
+import { gradeCatalog, itemGrade } from './loot.js';
+
 export const DEFAULT_BAG_THRESHOLD = 20;
 export const MAX_BAG_THRESHOLD = 9999;
 export function validBagThreshold(value) {
   return Number.isSafeInteger(value) && value >= 1 && value <= MAX_BAG_THRESHOLD;
 }
 
+export function validInventoryRules(rules) {
+  if (!rules || typeof rules !== 'object' || Array.isArray(rules)) return false;
+  return Object.entries(rules).every(([mode, rule]) => {
+    if (!['sell', 'dismantle'].includes(mode) || typeof rule?.tier10 !== 'boolean') return false;
+    const ids = new Set();
+    const grades = new Set();
+    return [rule.allow, rule.deny].every(list => Array.isArray(list) && list.every(item => {
+      if (item?.grade !== undefined) {
+        if (item.id !== undefined || typeof item.grade !== 'string' || !item.grade ||
+            item.grade !== itemGrade(item) || grades.has(item.grade)) return false;
+        grades.add(item.grade);
+        return true;
+      }
+      if (typeof item?.id !== 'string' || !item.id.trim() || ids.has(item.id) ||
+          typeof item.name !== 'string' || !item.name.trim()) return false;
+      ids.add(item.id);
+      return true;
+    }));
+  });
+}
+
 // Runs inside the same-origin game frame. All mutations use the game's own commands.
-export async function bagOperation(operation, tierSelections = []) {
+export async function bagOperation(operation, tierSelections = [], rules = null, gradeOf = itemGrade, catalogOf = gradeCatalog) {
   if (location.origin !== 'https://rubini.live' || !/^\/jogos\/?$/.test(location.pathname))
     return { ok: false, reason: 'Origem inválida.' };
   const frame = [...document.querySelectorAll('iframe')].find(f => {
@@ -35,15 +58,66 @@ export async function bagOperation(operation, tierSelections = []) {
     if (typeof motor.gastosDoTier !== 'function') throw new Error('Reserva de tier indisponível.');
     for (const { hero, slot } of tierSelections) {
       const item = game.e?.herois?.[hero]?.equip?.[slot];
+      const current = game.v.herois?.[hero]?.equip?.[slot]?.item;
+      if (current?.id === item?.id && current?.tier >= 10) continue;
       if (item) for (const donor of motor.gastosDoTier(game.N, game.config, game.e, item.id))
         ids.add(donor.id);
     }
     return ids;
   }
-  const eligible = () => currentItems().filter(i => i && !i.travado && !i.unico && !i.escondida &&
-    !improved(i) && !reservedForTier().has(i.id));
-  let reserved;
-  function reservedForTier() { return reserved ||= tierDonors(); }
+  function eligible() {
+    const reserved = tierDonors();
+    const candidates = currentItems().filter(i => i && !i.travado && !i.unico && !i.escondida &&
+      !improved(i) && !reserved.has(i.id));
+    if (!rules) return candidates;
+
+    const catalog = game.config?.itens?.itens;
+    if (!catalog?.length || !game.v.herois) throw new Error('Catálogo ou equipamentos indisponíveis.');
+    const byName = new Map(), byId = new Map();
+    for (const item of catalog) {
+      byId.set(item.id, item);
+      byName.set(item.nome, byName.has(item.nome) ? null : item);
+    }
+    // The bag id identifies a single copy. Use the catalog for rules shared by copies.
+    const model = item => {
+      const type = byId.get(item.base ?? item.item_id ?? item.itemId ?? item.id);
+      if (type && (!item.nome || item.nome === type.nome)) return type;
+      return byName.get(item.nome);
+    };
+    const ranks = new Map();
+    catalogOf(game).forEach(({ id, name }, index) => {
+      ranks.set(id, index);
+      ranks.set(name.toLowerCase(), index);
+    });
+    const allowed = new Set(rules.allow.map(entry => entry.id));
+    const denied = new Set(rules.deny.map(entry => entry.id));
+    const allowedGrades = new Set(rules.allow.filter(entry => entry.grade).map(entry => ranks.get(entry.grade)));
+    // Older accounts may have several protected grades. The lowest one covers the rest.
+    const minimum = Math.min(...rules.deny.filter(entry => entry.grade).map(entry => ranks.get(entry.grade) ?? -1));
+    const protectedModels = new Set();
+    for (const [hero, character] of Object.entries(game.v.herois)) {
+      for (const [index, slot] of Object.entries(character?.equip || {})) {
+        const item = slot?.item;
+        if (!item) continue;
+        const raw = game.e.herois?.[hero]?.equip?.[index];
+        const selectedForTier = tierSelections.some(selection =>
+          selection.hero === hero && String(selection.slot) === index);
+        if ((rules.tier10 || selectedForTier) && item.tier >= 10 && raw?.id === item.id) continue;
+        const type = model(item);
+        if (type) protectedModels.add(type.id);
+        else if (item.nome) protectedModels.add(item.nome);
+        else throw new Error('Equipamento sem identificação.');
+      }
+    }
+    return candidates.filter(item => {
+      const type = model(item);
+      if (!type || denied.has(type.id)) return false;
+      const rank = ranks.get(gradeOf(item) || gradeOf(type));
+      if (minimum !== Infinity && (rank === undefined || rank >= minimum)) return false;
+      return allowed.has(type.id) || (rank !== undefined && allowedGrades.has(rank)) ||
+        (!protectedModels.has(type.id) && !protectedModels.has(type.nome));
+    });
+  }
   // The game uses the same Yes button for selling and dismantling.
   // Identify the dialog by its title, including when no item needs a warning.
   function disposalConfirmation(expectedCount, mode = 'dismantle') {
@@ -176,8 +250,9 @@ export async function bagOperation(operation, tierSelections = []) {
     const preview = motor.previaDaSelecao(game.N, game.config, game.e, {
       como: selling ? 'vender' : 'desmanchar', ids: selected.map(i => i.id), marcas: selected.map(i => i.marca)
     });
-    if (!preview?.ok || !Array.isArray(preview.ids) || preview.ids.length !== selected.length)
-      return { ok: false, reason: 'O jogo recusou a prévia do desmanche.' };
+    if (!preview?.ok || !Array.isArray(preview.ids) || preview.ids.length !== selected.length ||
+        selected.some(item => !preview.ids.includes(item.id)))
+      return { ok: false, reason: 'A prévia do jogo não corresponde aos itens selecionados.' };
     result = await observe(selling ? 'vender_lista' : 'desmanchar_lista', async () => {
       ri.item.tiraOLote(game, selected, !selling, 0);
       const dialog = doc.querySelector('.certeza-fundo');
@@ -188,8 +263,20 @@ export async function bagOperation(operation, tierSelections = []) {
     reason: result?.motivo || (result?.ok ? null : 'Operação recusada.') };
 }
 
-export const bagExpression = (operation, tierSelections = []) => '(' + bagOperation.toString() + ')(' +
-  JSON.stringify(operation) + ',' + JSON.stringify(tierSelections) + ')';
+export const bagExpression = (operation, tierSelections = [], rules = null) => {
+  const call = '(' + bagOperation.toString() + ')(' +
+    [operation, tierSelections, rules].map(value => JSON.stringify(value)).join(',') + ',(' +
+    itemGrade.toString() + '),(' + gradeCatalog.toString() + '))';
+  if (operation === 'inspect') return call;
+  return `(async () => {
+    const watcher = globalThis.__rubiniGame || globalThis.window?.__rubiniGame;
+    if (!watcher) return ${call};
+    if (watcher.tierPending) return { tierPending: true };
+    watcher.inventoryBusy = true;
+    try { return await ${call}; }
+    finally { watcher.inventoryBusy = false; }
+  })()`;
+};
 
 // One operation per cycle. Failures require re-enabling the feature to avoid
 // repeating a mutation whose delivery may be uncertain.

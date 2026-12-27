@@ -9,3 +9,4 @@ node_modules/
 *.key
 profiles/
 profiles-chrome/
+update-check-install/

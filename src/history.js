@@ -46,16 +46,18 @@ export class HistoryStore {
   async list(id, { type = 'all', phase = null, limit = 100, offset = 0 } = {}) {
     await (this.queues.get(id) || Promise.resolve()).catch(() => {});
     const rows = await this.load(id);
-    const clearsByPhase = {};
-    for (const row of rows) if (row.type === 'clear')
+    const clearsByPhase = {}, phasePositions = {};
+    for (const row of rows) if (row.type === 'clear') {
       clearsByPhase[row.phase] = (clearsByPhase[row.phase] || 0) + 1;
+      if (row.episode && row.stage) phasePositions[row.phase] = { episode: row.episode, stage: row.stage };
+    }
     let filtered = type === 'clear' || type === 'action' ? rows.filter(r => r.type === type) : rows;
     if (type === 'clear' && Number.isSafeInteger(phase) && phase > 0)
       filtered = filtered.filter(r => r.phase === phase);
     limit = Number.isSafeInteger(limit) ? Math.max(1, Math.min(500, limit)) : 100;
     offset = Number.isSafeInteger(offset) ? Math.max(0, offset) : 0;
     const newest = filtered.slice().reverse().sort((a, b) => String(b.at).localeCompare(String(a.at)));
-    return { total: filtered.length, clearsByPhase, entries: newest.slice(offset, offset + limit) };
+    return { total: filtered.length, clearsByPhase, phasePositions, entries: newest.slice(offset, offset + limit) };
   }
   async recent(id, limit = 120) {
     await (this.queues.get(id) || Promise.resolve()).catch(() => {});

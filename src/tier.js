@@ -23,6 +23,23 @@ export async function tierBridge(action, nickname, selections, expected = null) 
   const win = frame?.contentWindow, game = win?.RI?.jogo, motor = win?.MotorRubiniIdle;
   if (!game?.v?.herois || !game.e?.herois || !motor?.gastosDoTier || typeof game.cmd !== 'function' ||
       !Array.isArray(selections) || game.parado) return { ok: false, submitted: false, reason: 'Forja indisponível.' };
+  const { candidates, diagnostics } = inspectTier(game, motor, selections);
+  if (action === 'inspect') return { ok: true, candidates, diagnostics };
+  if (action !== 'attempt' || !expected) return { ok: false, submitted: false, reason: 'Operação inválida.' };
+  const candidate = candidates.find(c => c.hero === expected.hero && c.slot === expected.slot &&
+    c.id === expected.id && c.tier === expected.tier && c.gasta === expected.gasta);
+  if (!candidate) return { ok: false, submitted: false, reason: 'A peça ou a cópia mudou; tentativa cancelada.' };
+  return submitTier(game, candidate);
+}
+
+export function tierResource(reason) {
+  const code = String(reason || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+  if (/\b(moedas?|coins?|gold)\b/.test(code.replaceAll('_', ' '))) return 'moedas';
+  if (/\b(po|dust)\b/.test(code.replaceAll('_', ' '))) return 'po';
+  return null;
+}
+
+export function inspectTier(game, motor, selections) {
   const candidates = [], diagnostics = [];
   for (const selection of selections) {
     const { hero, slot } = selection;
@@ -32,24 +49,31 @@ export async function tierBridge(action, nickname, selections, expected = null) 
     const raw = game.e.herois[hero]?.equip?.[slot], item = game.v.herois[hero]?.equip?.[slot]?.item;
     if (!raw || !item || raw.id !== item.id) { diagnostic.reason = 'Equipamento indisponível'; continue; }
     diagnostic.tier = item.tier;
+    diagnostic.name = item.nome;
+    if (item.tier >= 10) { diagnostic.reason = 'Tier 10 atingido'; continue; }
+    const cost = item.custo_do_tier;
+    const missing = ['moedas', 'po'].filter(resource =>
+      game.e.conta?.[resource] < cost?.[resource] ||
+      item.falta_para_o_tier?.some(reason => tierResource(reason) === resource));
+    if (missing.length) {
+      diagnostic.reason = 'Aguardando ' + missing.map(resource => resource === 'po' ? 'pó' : resource).join(' e ');
+      continue;
+    }
+    if (item.falta_para_o_tier?.includes('sem_igual')) { diagnostic.reason = 'Aguardando cópia compatível'; continue; }
     if (!item.pode_subir_tier || !item.proximo_tier) { diagnostic.reason = 'Jogo não habilitou o próximo tier'; continue; }
     const donors = motor.gastosDoTier(game.N, game.config, game.e, item.id) || [];
-    const donor = donors.find(d => d && d.marcado === false);
     diagnostic.copies = donors.length;
-    if (!donor) { diagnostic.reason = donors.length ? 'Cópias indisponíveis ou marcadas' : 'Jogo não reconheceu cópia compatível'; continue; }
-    diagnostic.reason = 'Cópia disponível';
-    candidates.push({ hero, slot, id: item.id, tier: item.tier, gasta: donor.id,
-      cost: item.custo_do_tier, chance: item.chance_do_tier });
-    // Include unmarked alternatives so a new copy can trigger a later attempt.
-    for (const other of donors.filter(d => d && d.marcado === false && d.id !== donor.id))
-      candidates.push({ hero, slot, id: item.id, tier: item.tier, gasta: other.id,
-        cost: item.custo_do_tier, chance: item.chance_do_tier });
+    diagnostic.reason = donors.length ? 'Cópias indisponíveis ou marcadas' : 'Jogo não reconheceu cópia compatível';
+    for (const donor of donors) {
+      if (donor?.marcado !== false || !game.v.bolsa?.some(copy => copy?.id === donor.id)) continue;
+      diagnostic.reason = 'Cópia disponível';
+      candidates.push({ hero, slot, id: item.id, tier: item.tier, gasta: donor.id, cost, chance: item.chance_do_tier });
+    }
   }
-  if (action === 'inspect') return { ok: true, candidates, diagnostics };
-  if (action !== 'attempt' || !expected) return { ok: false, submitted: false, reason: 'Operação inválida.' };
-  const candidate = candidates.find(c => c.hero === expected.hero && c.slot === expected.slot &&
-    c.id === expected.id && c.tier === expected.tier && c.gasta === expected.gasta);
-  if (!candidate) return { ok: false, submitted: false, reason: 'A peça ou a cópia mudou; tentativa cancelada.' };
+  return { candidates, diagnostics };
+}
+
+export async function submitTier(game, candidate) {
   let result = game.cmd({ tipo: 'subir_tier', id: candidate.id, gasta: candidate.gasta });
   if (result?.pendente && typeof result.quandoChegar === 'function') {
     result = await new Promise((resolve, reject) => {
@@ -62,4 +86,5 @@ export async function tierBridge(action, nickname, selections, expected = null) 
 }
 
 export const tierExpression = (action, nickname, selections, expected = null) =>
-  '(' + tierBridge.toString() + ')(' + [action, nickname, selections, expected].map(v => JSON.stringify(v)).join(',') + ')';
+  '(() => { const tierResource = ' + tierResource.toString() + '; const inspectTier = ' + inspectTier.toString() + '; const submitTier = ' + submitTier.toString() +
+  '; return (' + tierBridge.toString() + ')(' + [action, nickname, selections, expected].map(v => JSON.stringify(v)).join(',') + '); })()';

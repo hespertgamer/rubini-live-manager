@@ -94,10 +94,6 @@ function setting(account, title, key, description, warning = false) {
       'Ativar auto tier? Cada tentativa pode gastar moedas e pó, mesmo se falhar.')) {
       check.checked = false; return;
     }
-    if (key === 'bestiaryEnabled' && check.checked && !await ask(
-      'Ativar bestiário automático? O manager mudará de fase e desativará o avanço automático até concluir o episódio.')) {
-      check.checked = false; return;
-    }
     if (key === 'bagsEnabled' && check.checked &&
         !await ask('Ativar bags? Ao juntar 20, os itens restantes elegíveis serão desmontados em pó.')) {
       check.checked = false; return;
@@ -173,12 +169,262 @@ function tierSetting(account) {
   }));
   return details;
 }
+function openInventoryRules(account, mode) {
+  const dialog = document.querySelector('#inventory-dialog');
+  const draft = structuredClone(account.inventoryRules || {});
+  const title = el('h2', 'Regras do inventário · ' + account.displayName);
+  title.id = 'inventory-title';
+  const actions = el('div', null, 'row');
+  const content = el('div', null, 'inventory-content');
+  const footer = el('div', null, 'row');
+  const status = el('p', 'Salvamento automático');
+  status.setAttribute('role', 'status');
+  const close = el('button', 'Fechar', 'secondary');
+  const retry = el('button', 'Tentar novamente');
+  retry.hidden = true;
+  close.onclick = () => dialog.close();
+  retry.onclick = persist;
+  dialog.oncancel = event => { if (close.disabled || !retry.hidden) event.preventDefault(); };
+  dialog.onclose = () => void refresh().catch(showError);
+  footer.append(status, retry, close);
+  let pending = false;
+  async function persist() {
+    pending = true;
+    if (close.disabled) return;
+    close.disabled = true;
+    retry.hidden = true;
+    status.className = '';
+    status.textContent = 'Salvando…';
+    try {
+      while (pending) {
+        pending = false;
+        await api('accounts/' + account.id + '/update', { inventoryRules: structuredClone(draft) });
+      }
+      status.textContent = 'Regras salvas';
+      status.className = 'inventory-saved';
+    } catch (err) {
+      status.textContent = 'Falha ao salvar. ' + err.message;
+      status.className = 'warning';
+      retry.hidden = false;
+    } finally {
+      close.disabled = false;
+      close.textContent = retry.hidden ? 'Fechar' : 'Fechar sem salvar alterações';
+    }
+  }
+  const modes = { sell: 'Vender', dismantle: 'Desmanchar' };
+  let active = mode === 'sell' ? 'sell' : 'dismantle';
+  const copy = el('button', null, 'secondary inventory-copy');
+  const feedback = el('p');
+  feedback.setAttribute('role', 'status');
+  let grades = [];
+  for (const [key, label] of Object.entries(modes)) {
+    const tab = el('button', label, 'secondary');
+    tab.onclick = () => { active = key; render(); };
+    actions.append(tab);
+  }
+  actions.append(copy);
+  dialog.replaceChildren(title, actions, feedback, content, footer);
+  function render(copied = false) {
+    const verb = modes[active].toLowerCase();
+    const target = active === 'sell' ? 'dismantle' : 'sell';
+    const rule = draft[active] || { allow: [], deny: [], tier10: false };
+    feedback.textContent = copied
+      ? 'Listas copiadas para ' + modes[active] + '.'
+      : 'A cópia substitui as duas listas de ' + modes[target] + ' e mantém a opção de tier 10.';
+    feedback.className = copied ? 'inventory-copied' : '';
+    copy.textContent = 'Copiar listas para ' + modes[target];
+    copy.onclick = () => {
+      draft[target] = {
+        allow: structuredClone(rule.allow),
+        deny: structuredClone(rule.deny),
+        tier10: draft[target]?.tier10 ?? false
+      };
+      active = target;
+      render(true);
+      return persist();
+    };
+    const labels = { allow: 'Pode ' + verb + ' também', deny: 'Não ' + verb };
+    const columns = el('div', null, 'inventory-lists');
+    const gradePanel = el('div', null, 'inventory-grades');
+    const gradeButtons = el('div', null, 'inventory-grade-buttons');
+    const gradeTitle = el('h3', labels.deny + ' · Grade escolhida ou superior');
+    gradeButtons.setAttribute('role', 'group');
+    gradeButtons.setAttribute('aria-label', gradeTitle.textContent);
+    gradePanel.append(gradeTitle, gradeButtons);
+    const itemLists = {};
+    const tierLabel = el('label', null, 'inventory-tier');
+    const tier = el('input');
+    tier.type = 'checkbox';
+    tier.checked = rule.tier10;
+    tier.onchange = () => { rule.tier10 = tier.checked; update(); return persist(); };
+    tierLabel.append(tier, document.createTextNode(modes[active] + ' também cópias de peças equipadas no tier 10'));
+    const help = el('p');
+    function update() {
+      copy.disabled = !rule.allow.length && !rule.deny.length;
+      feedback.hidden = copy.disabled;
+      const enabled = rule.tier10 || rule.allow.length || rule.deny.length;
+      if (enabled) draft[active] = rule;
+      else delete draft[active];
+      help.textContent = enabled
+        ? 'A proteção por item ou grade tem prioridade. O Auto tier mantém suas reservas.'
+        : 'Sem regras, a automação usa os critérios padrão. Adicione um item ou marque a opção de tier 10 para guardar as demais cópias de peças equipadas.';
+      for (const [index, key] of Object.keys(modes).entries()) {
+        const count = (draft[key]?.allow.length || 0) + (draft[key]?.deny.length || 0);
+        const tab = actions.children[index];
+        tab.textContent = modes[key] + (count ? ' (' + count + ')' : '');
+        tab.setAttribute('aria-pressed', String(active === key));
+      }
+    }
+    function gradeInfo(id) {
+      return grades.find(grade => grade.id === id || grade.name.toLowerCase() === id);
+    }
+    function drawGrades() {
+      const selected = grades.find(grade => rule.deny.some(entry => gradeInfo(entry.grade) === grade));
+      gradeButtons.replaceChildren();
+      if (!grades.length) {
+        gradeButtons.append(el('p', 'Carregando grades…'));
+        return;
+      }
+      for (const grade of grades) {
+        const choice = el('button', grade.name, 'secondary');
+        choice.style.setProperty('--grade-color', grade.color);
+        choice.setAttribute('aria-pressed', String(selected === grade));
+        choice.onclick = () => {
+          rule.deny = rule.deny.filter(entry => !entry.grade);
+          if (selected !== grade) {
+            rule.allow = rule.allow.filter(entry => gradeInfo(entry.grade) !== grade);
+            rule.deny.push({ grade: grade.id });
+            drawLists();
+          }
+          update();
+          drawGrades();
+          return persist();
+        };
+        gradeButtons.append(choice);
+      }
+    }
+    function drawLists() {
+      for (const list of ['allow', 'deny']) {
+        const rows = itemLists[list];
+        rows.replaceChildren();
+        for (const item of rule[list]) {
+          if (item.grade && list === 'deny') continue;
+          const name = item.grade ? 'Grade · ' + (gradeInfo(item.grade)?.name || item.grade) : item.name;
+          const row = el('div', null, 'inventory-item');
+          const remove = el('button', 'Remover', 'secondary');
+          remove.setAttribute('aria-label', 'Remover ' + name + ' de ' + labels[list]);
+          remove.onclick = () => {
+            rule[list] = rule[list].filter(entry => entry !== item);
+            update();
+            drawLists();
+            return persist();
+          };
+          row.append(el('span', name), remove);
+          rows.append(row);
+        }
+      }
+    }
+    function itemField(list) {
+      const other = list === 'allow' ? 'deny' : 'allow';
+      const form = el('form', null, 'inventory-search');
+      const input = el('input');
+      input.type = 'search';
+      input.placeholder = 'Nome ou ID do item';
+      input.setAttribute('aria-label', labels[list] + ' · Nome ou ID do item');
+      const add = el('button', 'Adicionar');
+      add.type = 'submit';
+      add.disabled = true;
+      const results = el('div', null, 'inventory-results');
+      results.setAttribute('aria-live', 'polite');
+      form.append(input, add, results);
+      let timer, request = 0, selected;
+      function choose(item) {
+        selected = item;
+        input.value = item.name;
+        results.replaceChildren();
+        input.focus();
+      }
+      async function lookup(submit) {
+        clearTimeout(timer);
+        const query = input.value.trim(), sequence = ++request;
+        try {
+          const { items } = await api('accounts/' + account.id + '/loot', { query });
+          if (sequence !== request || !input.isConnected) return;
+          results.replaceChildren();
+          const exact = items.filter(item => [item.id, item.name].some(value =>
+            String(value).toLowerCase() === query.toLowerCase()));
+          const match = exact.length === 1 ? exact[0] : items.length === 1 ? items[0] : null;
+          if (submit && match) return addItem(match);
+          if (!items.length) results.append(el('p', 'Nenhum item encontrado.'));
+          else if (submit) results.append(el('p', 'Escolha um item da lista.'));
+          for (const item of items) {
+            const choice = el('button', [item.name, item.grade, item.id].filter(Boolean).join(' · '), 'secondary');
+            choice.type = 'button';
+            choice.onclick = () => choose(item);
+            results.append(choice);
+          }
+        } catch (err) {
+          if (sequence === request) results.replaceChildren(el('p', err.message));
+        }
+      }
+      function addItem({ id, name }) {
+        if (rule[list].some(entry => entry.id === id)) {
+          results.replaceChildren(el('p', 'Este item já está na lista.'));
+          return;
+        }
+        rule[other] = rule[other].filter(entry => entry.id !== id);
+        rule[list].push({ id, name });
+        update();
+        drawLists();
+        input.value = '';
+        input.oninput();
+        input.focus();
+        return persist();
+      }
+      input.oninput = () => {
+        clearTimeout(timer);
+        request++;
+        selected = null;
+        results.replaceChildren();
+        add.disabled = input.value.trim().length < 2;
+        if (!add.disabled) timer = setTimeout(() => lookup(false), 220);
+      };
+      form.onsubmit = event => {
+        event.preventDefault();
+        if (add.disabled) return;
+        return selected ? addItem(selected) : lookup(true);
+      };
+      return form;
+    }
+    for (const list of ['allow', 'deny']) {
+      const section = el('section');
+      itemLists[list] = el('div');
+      section.append(el('h3', labels[list]), itemLists[list], itemField(list));
+      columns.append(section);
+    }
+    update();
+    drawLists();
+    drawGrades();
+    content.replaceChildren(help, tierLabel, gradePanel, columns);
+    refreshGrades = () => { drawGrades(); drawLists(); };
+  }
+  let refreshGrades;
+  render();
+  dialog.showModal();
+  return api('accounts/' + account.id + '/loot', { grades: true }).then(result => {
+    grades = result.grades;
+    refreshGrades();
+  }).catch(err => {
+    status.textContent = err.message;
+    status.className = 'warning';
+  });
+}
 function bagSetting(account) {
   const mode = account.inventoryMode ?? (account.bagsEnabled ? 'dismantle' : 'off');
   const box = el('div', null, 'setting');
   const modeLabel = el('label', 'Ação do inventário'), select = el('select');
   select.dataset.inventoryMode = '';
-  for (const [value, text] of [['off', 'Desativada'], ['dismantle', 'Desmontar'], ['sell', 'Vender']]) {
+  for (const [value, text] of [['off', 'Desativada'], ['dismantle', 'Desmanchar'], ['sell', 'Vender']]) {
     const option = el('option', text); option.value = value; select.append(option);
   }
   select.value = mode;
@@ -209,7 +455,9 @@ function bagSetting(account) {
   };
   input.onblur = () => void refresh().catch(showError);
   label.append(document.createTextNode('Abrir ao acumular'), input, document.createTextNode('bags'));
-  box.append(label);
+  const rules = el('button', 'Regras do inventário', 'secondary inventory-rules');
+  rules.onclick = () => openInventoryRules(account, mode);
+  box.append(label, rules);
   return box;
 }
 function eventSetting(account) {
@@ -237,22 +485,117 @@ function streamChestSetting(account) {
   }));
   return box;
 }
+function phaseLabel(phase, perEpisode = 10, position) {
+  if (phase == null) return '—';
+  const episode = position?.episode ?? Math.ceil(phase / perEpisode);
+  const stage = position?.stage ?? (phase - 1) % perEpisode + 1;
+  return 'Episódio ' + episode + ' · Fase ' + stage;
+}
+const huntUnits = { exp: 'XP/min', gold: 'moedas/min', bag: 'bags/min' };
+const huntLabels = { exp: 'Por EXP', gold: 'Por Gold', bag: 'Por Bag', bestiary: 'Por Bestiário' };
+const huntNumber = new Intl.NumberFormat('pt-BR', { maximumFractionDigits: 3 });
+
+function huntIndicator() {
+  const panel = el('section', null, 'hunt-indicator');
+  const current = live(el('strong'), a => {
+    const hunts = a.identity?.hunts;
+    return hunts ? phaseLabel(hunts.current, a.identity.perEpisode) : 'Aguardando dados do jogo';
+  });
+  const rates = live(el('span'), a => Object.entries(huntUnits)
+    .filter(([mode]) => a.identity?.hunts?.[mode])
+    .map(([mode, unit]) => huntNumber.format(a.identity.hunts[mode].currentRate) + ' ' + unit).join(' · '));
+  const summary = el('div', null, 'hunt-current');
+  summary.append(el('span', 'Hunt atual'), current, rates);
+  panel.append(summary);
+  for (const [mode, unit] of Object.entries(huntUnits)) {
+    const row = el('div', null, 'hunt-rate');
+    const phase = live(el('strong'), a => {
+      const best = a.identity?.hunts?.[mode];
+      return best ? phaseLabel(best.phase, a.identity.perEpisode) : '—';
+    });
+    const value = live(el('span'), a => {
+      const best = a.identity?.hunts?.[mode];
+      return best ? huntNumber.format(best.rate) + ' ' + unit : '';
+    });
+    row.append(el('span', 'Melhor hunt ' + huntLabels[mode].toLowerCase()), phase, value);
+    panel.append(row);
+  }
+  const owl = live(el('p', null, 'owl-status'), a => {
+    const blessing = a.identity?.owl;
+    if (!blessing) return '';
+    const minutes = Math.ceil(blessing.seconds / 60);
+    const remaining = minutes > 0 ? Math.floor(minutes / 60) + 'h ' + minutes % 60 + 'min' : 'Inativa';
+    const status = a.huntMode === 'bag' ? 'Compras pausadas em Por Bag'
+      : a.owl?.pending ? 'Comprando'
+      : blessing.reason === 'sem_moedas' ? 'Saldo insuficiente'
+      : blessing.reason === 'fechada' ? 'Loja bloqueada'
+      : blessing.available ? 'Compra automática' : 'Aguardando próxima renovação';
+    return 'Bênção da Coruja · ' + remaining + ' · ' + status +
+      (blessing.available && a.huntMode !== 'bag' ? ' · ' + huntNumber.format(blessing.price) + ' moedas' : '');
+  });
+  panel.append(owl);
+  return panel;
+}
+
+function huntPanel(account) {
+  const panel = el('section', null, 'hunt-panel');
+  const mode = account.huntMode || 'off';
+  const options = el('div', null, 'hunt-options');
+  const details = el('div', null, 'hunt-details');
+  const status = live(el('p'), a => {
+    if (a.huntMode === 'bestiary') return 'Por Bestiário ativo · ' + (a.bestiary?.status || 'Aguardando combate.');
+    if (!huntUnits[a.huntMode]) return 'Hunt automática desativada.';
+    const hunt = a.hunt;
+    const label = huntLabels[a.huntMode] + ' ativo · ';
+    if (!a.identity?.connected || !hunt?.nextAt) return label + (hunt?.status || 'Aguardando combate.');
+    const minutes = Math.max(0, Math.ceil((hunt.nextAt - Date.now()) / 60000));
+    return label + phaseLabel(hunt.phase, hunt.perEpisode) + ' · ' + huntNumber.format(hunt.rate) +
+      ' ' + huntUnits[a.huntMode] + ' na última avaliação · ' + (minutes ? 'Próxima avaliação em ' + minutes + ' min' : 'Reavaliando…');
+  });
+  const changeMode = next => api('accounts/' + account.id + '/update', { huntMode: next });
+  const buttons = new Map();
+  function show(selected) {
+    for (const [key, choice] of buttons) choice.setAttribute('aria-pressed', String(key === selected));
+    details.replaceChildren();
+    if (selected === 'bestiary') {
+      details.append(el('p', 'Mede os abates por espécie e escolhe uma rota para completar o bestiário do episódio.'),
+        bestiarySetting(account));
+    } else {
+      details.append(el('p', 'Ao ativar, escolhe a fase que mais rende em ' + huntUnits[selected] +
+        ' e reavalia a cada 30 minutos.'));
+    }
+    if (mode !== selected) {
+      details.append(el('p', 'Ao ativar, o manager assume a troca de fases e desliga o avanço automático do jogo.'),
+        button('Ativar ' + buttons.get(selected).textContent, () => changeMode(selected), ''));
+    }
+  }
+  for (const [key, label] of Object.entries(huntLabels)) {
+    const choice = el('button', label, 'secondary');
+    choice.type = 'button';
+    choice.onclick = () => show(key);
+    buttons.set(key, choice);
+    options.append(choice);
+  }
+  panel.append(el('h3', 'Hunt'), options, status);
+  if (mode !== 'off') panel.append(button('Desativar hunt', () => changeMode('off')));
+  panel.append(details);
+  show(mode === 'off' ? 'exp' : mode);
+  return panel;
+}
 function bestiarySetting(account) {
-  const box = setting(account, 'Bestiário automático', 'bestiaryEnabled',
-    a => a.bestiaryEnabled ? a.bestiary?.status || 'Aguardando combate.'
-      : 'Conclui os monstros da fase atual e procura a primeira fase pendente.');
+  const box = el('div', null, 'setting');
   const label = el('label', null, 'threshold-label'), input = el('input');
   input.type = 'number'; input.min = '1'; input.max = '20'; input.step = '1';
-  input.value = account.bestiarySamples ?? 5; input.dataset.bestiarySamples = '';
+  input.value = account.bestiarySamples ?? 2; input.dataset.bestiarySamples = '';
   input.onchange = () => {
     const value = input.valueAsNumber;
     if (!input.checkValidity() || !Number.isSafeInteger(value)) {
-      input.reportValidity(); input.value = account.bestiarySamples ?? 5; return;
+      input.reportValidity(); input.value = account.bestiarySamples ?? 2; return;
     }
     void run(() => api('accounts/' + account.id + '/update', { bestiarySamples: value }));
   };
   input.onblur = () => void refresh().catch(showError);
-  label.append(document.createTextNode('Passagens por fase para média'), input);
+  label.append(document.createTextNode('Últimas passagens por fase para média'), input);
   box.append(label);
   return box;
 }
@@ -262,17 +605,25 @@ function bestiaryDecisionPanel(account) {
   const number = n => new Intl.NumberFormat('pt-BR', { maximumFractionDigits: 3 }).format(n || 0);
   const update = a => {
     const d = a.bestiary?.decision;
-    const next = JSON.stringify([a.bestiaryEnabled, d]);
+    const per = a.bestiary?.perEpisode;
+    const next = JSON.stringify([a.huntMode, per, d]);
     if (next === signature) return;
-    signature = next; panel.hidden = !a.bestiaryEnabled || !d;
+    signature = next; panel.hidden = a.huntMode !== 'bestiary' || !d;
     if (!d) { panel.replaceChildren(); return; }
     panel.replaceChildren(el('h3', 'Decisão do bestiário'), el('p', d.reason || 'Aguardando dados.'),
-      el('p', 'Fase atual: ' + (d.current ?? '—') + ' · Destino planejado: ' + (d.target ?? '—'), 'decision-target'));
+      el('p', 'Atual · ' + phaseLabel(d.current, per) + ' | Destino · ' + phaseLabel(d.target, per), 'decision-target'));
+    if (d.xpRates) {
+      const rates = el('div', null, 'sample-grid');
+      for (const [phase, xp] of Object.entries(d.xpRates))
+        rates.append(el('span', phaseLabel(phase, per) + ' · ' + number(xp) + ' XP/min',
+          'sample-chip' + (Number(phase) === d.target ? ' complete' : '')));
+      panel.append(rates);
+    }
     if (d.mode === 'sampling') {
       panel.append(el('p', 'Coletando amostras antes de comparar a eficiência.'));
       const progress = el('div', null, 'sample-grid');
       for (const row of d.sampling || [])
-        progress.append(el('span', 'Fase ' + row.phase + ' · ' + row.runs + '/' + row.target,
+        progress.append(el('span', phaseLabel(row.phase, per) + ' · ' + row.runs + '/' + row.target,
           'sample-chip' + (row.runs >= row.target ? ' complete' : '')));
       panel.append(progress);
     }
@@ -282,7 +633,7 @@ function bestiaryDecisionPanel(account) {
       panel.append(el('p', 'Rota prevista em clears inteiros · recalculada conforme os abates reais.', 'section-help'));
       const route = el('div', null, 'sample-grid');
       for (const step of d.route)
-        route.append(el('span', 'Fase ' + step.phase + ' · ' + step.clears + ' clears',
+        route.append(el('span', phaseLabel(step.phase, per) + ' · ' + step.clears + ' clears',
           'sample-chip' + (step.phase === d.target ? ' complete' : '')));
       panel.append(route);
     }
@@ -291,7 +642,7 @@ function bestiaryDecisionPanel(account) {
     if (d.ranking?.length) {
       panel.append(el('p', 'Comparação por espécie. A rota considera o tempo para completar todos os monstros pendentes.', 'section-help'));
       const table = el('table'), head = el('tr');
-      for (const title of ['Fase', 'Tempo médio', 'Clears previstos', 'Abates por segundo']) head.append(el('th', title));
+      for (const title of ['Episódio e fase', 'Tempo médio', 'Clears previstos', 'Abates por segundo']) head.append(el('th', title));
       const thead = el('thead'); thead.append(head); table.append(thead);
       const body = el('tbody');
       for (const row of d.ranking) {
@@ -299,7 +650,7 @@ function bestiaryDecisionPanel(account) {
         const planned = d.route?.find(step => step.phase === row.phase);
         const species = row.monsters.filter(m => m.rate > 0).map(m =>
           m.id + ' ' + number(m.rate) + '/s (faltam ' + number(m.remaining) + ')').join(' · ') || 'Nenhum abate útil medido';
-        tr.append(el('td', String(row.phase) + (row.phase === d.target ? ' · escolhida' : '')),
+        tr.append(el('td', phaseLabel(row.phase, per) + (row.phase === d.target ? ' · escolhida' : '')),
           el('td', number(row.seconds) + ' s'), el('td', planned ? String(planned.clears) : '—'), el('td', species));
         body.append(tr);
       }
@@ -315,8 +666,11 @@ const historyFilter = document.querySelector('#history-filter');
 const historyPhase = document.querySelector('#history-phase');
 const historyEntries = document.querySelector('#history-entries');
 const actionLabels = {
+  legacy: 'Legacy Board',
   fury: 'Fury', tier: 'Auto tier', event: 'Coleta de evento', stream_chest: 'Stream Chest', recovery: 'Reconexão',
   bestiary_lock: 'Bloqueio do avanço automático', bestiary_phase: 'Troca de fase do bestiário',
+  hunt_exp: 'Hunt por EXP', hunt_gold: 'Hunt por Gold', hunt_bag: 'Hunt por Bag',
+  owl: 'Bênção da Coruja',
   bags_open: 'Abertura de bags', bags_skip: 'Pular animação', bags_equip: 'Equipar recomendados',
   bags_sell: 'Venda', bags_dismantle: 'Desmanche', settings: 'Configuração alterada',
   open_browser: 'Abrir navegador', login_browser: 'Login manual'
@@ -333,13 +687,16 @@ let terminalSignature = '', terminalBusy = false;
 function terminalLine(row) {
   const time = new Date(row.at).toLocaleString('pt-BR');
   const prefix = '[' + time + '] [' + row.account + '] ';
-  if (row.type === 'clear') return prefix + 'CLEAR · Episódio ' + (row.episode ?? '—') +
-    ' · Fase ' + (row.stage ?? '—') + ' (' + row.phase + ') · ' + phaseDuration(row.durationSeconds);
+  if (row.type === 'clear') return prefix + 'CLEAR · ' + phaseLabel(row.phase, row.perEpisode, row) +
+    ' · ' + phaseDuration(row.durationSeconds);
   const d = row.details || {}, parts = [];
-  if (d.phase != null) parts.push('Fase ' + d.phase);
+  if (d.phase != null) parts.push(phaseLabel(d.phase, d.perEpisode, d));
   if (d.hero) parts.push(d.hero + (d.slot != null ? ' · Espaço ' + (d.slot + 1) : ''));
   if (d.tier != null) parts.push('Tier anterior ' + d.tier);
   if (d.points != null) parts.push(d.points + ' pontos');
+  if (d.moedas != null) parts.push(huntNumber.format(d.moedas) + ' moedas');
+  if (d.saved > 0) parts.push(huntNumber.format(d.saved) + ' gold poupados');
+  if (d.seconds != null) parts.push(Math.ceil(d.seconds / 60) + ' min restantes');
   if (d.type) parts.push(d.type);
   if (d.method) parts.push(d.method);
   if (d.fields?.length) parts.push(d.fields.join(', '));
@@ -386,7 +743,7 @@ async function refreshHistory() {
     historyPhase.replaceChildren();
     const all = el('option', 'Todas'); all.value = ''; historyPhase.append(all);
     for (const [phase, count] of phases) {
-      const option = el('option', 'Fase ' + phase + ' · ' + count + ' clears');
+      const option = el('option', phaseLabel(phase, undefined, result.phasePositions?.[phase]) + ' · ' + count + ' clears');
       option.value = phase; historyPhase.append(option);
     }
     historyPhase.value = selectedPhase;
@@ -398,15 +755,18 @@ async function refreshHistory() {
       const entry = el('div', null, 'history-row');
       const time = new Date(row.at).toLocaleString('pt-BR');
       const title = row.type === 'clear'
-        ? 'Clear · Episódio ' + row.episode + ' · Fase ' + row.stage + ' (' + row.phase + ')'
+        ? 'Clear · ' + phaseLabel(row.phase, row.perEpisode, row)
         : 'Manager · ' + (actionLabels[row.action] || row.action) + ' · ' + row.status;
       entry.append(el('strong', title), el('p', time + (row.type === 'clear'
         ? ' · ' + phaseDuration(row.durationSeconds) + (row.first ? ' · Primeira vitória' : '') : '')));
       const d = row.details || {}, parts = [];
-      if (d.phase != null) parts.push('Fase ' + d.phase);
+      if (d.phase != null) parts.push(phaseLabel(d.phase, d.perEpisode, d));
       if (d.hero) parts.push(d.hero + (d.slot != null ? ' · Espaço ' + (d.slot + 1) : ''));
       if (d.tier != null) parts.push('Tier anterior ' + d.tier);
       if (d.points != null) parts.push(d.points + ' pontos');
+      if (d.moedas != null) parts.push(huntNumber.format(d.moedas) + ' moedas');
+      if (d.saved > 0) parts.push(huntNumber.format(d.saved) + ' gold poupados');
+      if (d.seconds != null) parts.push(Math.ceil(d.seconds / 60) + ' min restantes');
       if (d.type) parts.push(d.type);
       if (d.method) parts.push(d.method);
       if (d.fields?.length) parts.push(d.fields.join(', '));
@@ -537,7 +897,7 @@ function lootPanel(account) {
       const body = el('tbody');
       for (const row of r.rows.filter(x => x.probability > 0)) {
         const tr = el('tr');
-        tr.append(el('td', row.region + ' · ' + row.first + '–' + row.last),
+        tr.append(el('td', 'Episódio ' + row.region + ' · Fases 1–' + (row.last - row.first + 1)),
           el('td', new Intl.NumberFormat('pt-BR', { style: 'percent', maximumFractionDigits: 4 }).format(row.probability)),
           el('td', row.unlocked ? 'Liberado' : 'Bloqueado'));
         body.append(tr);
@@ -597,8 +957,8 @@ function renderNavigation(accounts) {
 }
 function workspaceKey(a) {
   return JSON.stringify([a.id, a.displayName, a.source, a.browser, !!a.identity?.connected, a.identity?.nickname,
-    a.identity?.tierCatalog, a.furyEnabled, a.furyMode, a.inventoryMode, a.bagsEnabled, a.bagThreshold,
-    a.bestiaryEnabled, a.bestiarySamples, a.eventsEnabled, a.streamChestEnabled, a.tierEnabled, a.tierSelections, a.recoveryEnabled, activeTab]);
+    a.identity?.tierCatalog, a.furyEnabled, a.furyMode, a.inventoryMode, a.bagsEnabled, a.bagThreshold, a.inventoryRules,
+    a.huntMode, a.bestiarySamples, a.eventsEnabled, a.streamChestEnabled, a.tierEnabled, a.tierSelections, a.recoveryEnabled, activeTab]);
 }
 function renderWorkspace() {
   const account = latestAccounts.find(a => a.id === selectedId);
@@ -647,19 +1007,19 @@ function renderWorkspace() {
   }, 'danger'));
   head.append(title, headActions); panel.append(head);
   const tabs = el('nav', null, 'workspace-tabs'); tabs.setAttribute('aria-label', 'Seções da conta');
-  for (const [key, label] of [['automations', 'Automações'], ['heroes', 'Personagens'], ['loot', 'Busca de loot'], ['account', 'Gerenciar conta']]) {
+  for (const [key, label] of [['automations', 'Automações'], ['hunt', 'Hunt'], ['heroes', 'Personagens'], ['loot', 'Busca de loot'], ['legacy', 'Legacy Board'], ['account', 'Gerenciar conta']]) {
     const tab = el('button', label, key === activeTab ? 'active' : '');
     tab.type = 'button'; if (key === activeTab) tab.setAttribute('aria-current', 'page');
     tab.onclick = () => { activeTab = key; previous = ''; renderWorkspace(); };
     tabs.append(tab);
   }
-  panel.append(tabs);
+  panel.append(tabs, huntIndicator());
   const content = el('div', null, 'workspace-content');
   if (activeTab === 'automations') {
     content.append(el('h3', 'Controles de automação'), el('p', 'Ative os recursos e acompanhe o estado de cada um.', 'section-help'));
     const settings = el('section', null, 'settings');
     settings.append(furySetting(account),
-      bagSetting(account), bestiarySetting(account), eventSetting(account), streamChestSetting(account),
+      bagSetting(account), eventSetting(account), streamChestSetting(account),
       setting(account, 'Auto tier', 'tierEnabled', a => a.tierEnabled
         ? (a.tier?.status || 'Aguardando peças selecionadas.') + ' · Tentativas: ' + (a.tier?.attempts || 0)
         : 'Selecione os espaços em Personagens.'),
@@ -668,26 +1028,27 @@ function renderWorkspace() {
     const recovery = settings.lastElementChild.querySelector('input');
     recovery.checked = account.recoveryEnabled !== false;
     content.append(settings);
-    content.append(bestiaryDecisionPanel(account));
     content.append(button('Configurar espaços do auto tier', () => {
       activeTab = 'heroes'; previous = ''; renderWorkspace();
     }));
+  } else if (activeTab === 'hunt') {
+    content.append(huntPanel(account), bestiaryDecisionPanel(account));
     const details = el('details', null, 'report');
     details.open = openReports.has(account.id);
     details.ontoggle = () => details.open ? openReports.add(account.id) : openReports.delete(account.id);
     let reportSignature = '';
     const updateReport = a => {
-      const signature = JSON.stringify([a.bestiaryEnabled, a.bestiary?.episode, a.bestiary?.report]);
+      const signature = JSON.stringify([a.huntMode, a.bestiary?.episode, a.bestiary?.perEpisode, a.bestiary?.report]);
       if (signature === reportSignature) return;
       reportSignature = signature;
-      details.hidden = !a.bestiaryEnabled || !a.bestiary?.report?.length;
+      details.hidden = a.huntMode !== 'bestiary' || !a.bestiary?.report?.length;
       details.replaceChildren(el('summary', 'Medições do episódio ' + (a.bestiary?.episode ?? '—')));
       for (const row of a.bestiary?.report || []) {
         const format = n => new Intl.NumberFormat('pt-BR', { maximumFractionDigits: 3 }).format(n);
         const kills = Object.entries(row.kills).map(([id, n]) => id + ' · média ' + format(n) +
           ' · ' + (row.killsPerSecond?.[id] == null ? 'taxa indisponível'
             : format(row.killsPerSecond[id]) + '/s')).join(' | ') || 'Sem abates registrados';
-        details.append(el('p', 'Fase ' + row.phase + ' · ' + row.runs + ' passagens · média ' + row.seconds + 's'),
+        details.append(el('p', phaseLabel(row.phase, a.bestiary.perEpisode) + ' · ' + row.runs + ' passagens · média ' + row.seconds + 's'),
           el('p', 'Abates por monstro e eficiência · ' + kills));
       }
     };
@@ -707,6 +1068,8 @@ function renderWorkspace() {
     content.append(heroes, tierSetting(account));
   } else if (activeTab === 'loot') {
     content.append(lootPanel(account));
+  } else if (activeTab === 'legacy') {
+    content.append(legacyPanel(account));
   } else {
     content.append(el('h3', 'Acesso e cadastro'), el('p', 'Navegador da conta: ' + browserName, 'section-help'));
     const actions = el('div', null, 'actions');

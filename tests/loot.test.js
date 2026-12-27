@@ -29,4 +29,13 @@ test('busca catálogo somente na conta conectada', () => {
   const search = nick => vm.runInNewContext(lootExpression(nick, { query: 'boots' }), context);
   assert.equal(search('Conta').items[0].id, 'boots');
   assert.equal(search('Outra').ok, false);
+  game.config.itens.itens.push({ id: 'soulbastion', nome: 'Soulbastion', grade: 'dourado' });
+  game.config.itens.grades = [{ id: 'dourado', nome_en: 'Legendary', cor: '#F6D27A' }, { id: 'comum', nome_en: 'Common' }];
+  game.N.equipamento = { raridades: [{ nome: 'comum' }, { nome: 'dourado' }] };
+  game.v.em_campo = [];
+  const grades = nick => vm.runInNewContext(lootExpression(nick, { grades: true }), context);
+  assert.deepEqual(Array.from(grades('Conta').grades, row => row.id), ['comum', 'dourado']);
+  assert.equal(grades('Conta').grades[1].color, '#F6D27A');
+  assert.equal(vm.runInNewContext(lootExpression('Conta', { query: 'Soulbastion' }), context).items[0].grade, 'Legendary');
+  assert.equal(grades('Outra').ok, false);
 });

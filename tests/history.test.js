@@ -11,12 +11,14 @@ test('histórico persiste, deduplica, filtra e conta clears por fase', async () 
   try {
     const id = 'abc-123', store = new HistoryStore(dir);
     const clears = [1, 2, 3].map((n, i) => ({ id: 'clear-' + n, type: 'clear', phase: i ? 2 : 1,
+      episode: 1, stage: i ? 2 : 1,
       at: '2026-01-01T00:00:00Z' }));
     await Promise.all([store.add(id, clears), store.add(id, clears), store.action(id, 'fury')]);
     const reopened = new HistoryStore(dir);
     const result = await reopened.list(id, { type: 'clear', phase: 2 });
     assert.equal(result.total, 2);
     assert.deepEqual(result.clearsByPhase, { 1: 1, 2: 2 });
+    assert.deepEqual(result.phasePositions[2], { episode: 1, stage: 2 });
     assert.equal((await reopened.list(id, { type: 'action' })).entries[0].action, 'fury');
     await assert.rejects(reopened.list('../escape'));
     await store.add(id, Array.from({ length: HISTORY_LIMIT }, (_, i) => ({ id: 'bulk-' + i, type: 'action' })));

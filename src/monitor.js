@@ -1,16 +1,18 @@
+import { randomUUID } from 'node:crypto';
+import { legacyExpression, planRedistribution } from './legacy-apply.js';
 import { findProfilePages, inspectProfileTargets, evaluatePage, openProfile, openLoginProfile, isProfileRunning, discoverBrowserProfiles } from './chrome.js';
-import { findFuryButton } from './fury.js';
-import { furyWatcherExpression } from './fury-action.js';
-import { identityExpression, mapGameScreen } from './telemetry.js';
+import { gameWatcherExpression } from './fury-action.js';
+import { identityExpression, gameTelemetryExpression } from './telemetry.js';
 import { bagExpression, nextBagStep, DEFAULT_BAG_THRESHOLD } from './bags.js';
 import { RecoveryMonitor } from './recovery.js';
-import { inventoryMode } from './accounts.js';
-import { BestiaryMonitor } from './bestiary-monitor.js';
+import { inventoryMode, huntMode } from './accounts.js';
+import { owlExpression } from './owl.js';
+import { HuntMonitor } from './hunt.js';
 import { collectEventExpression } from './events.js';
 import { streamChestExpression } from './stream-chest.js';
-import { tierExpression, tierAttemptKey } from './tier.js';
+import { tierAttemptKey, tierResource } from './tier.js';
 import { clearHistoryExpression } from './history.js';
-import { lootExpression } from './loot.js';
+import { gradeCatalog, lootExpression } from './loot.js';
 
 export class FuryMonitor {
   constructor(store, history = null) {
@@ -20,10 +22,13 @@ export class FuryMonitor {
     this.states = new Map();
     this.busy = new Set();
     this.bagBusy = new Set();
+    this.tierMigrated = new Set();
+    this.legacyBusy = new Set();
+    this.legacyPlans = new Map();
     this.bagCycles = new Map();
     this.recovery = new RecoveryMonitor({ onAttempt: (id, method, status) =>
       this.logAction(id, 'recovery', status, { method }) });
-    this.bestiary = new BestiaryMonitor(store, evaluatePage, (...args) => this.logAction(...args));
+    this.hunt = new HuntMonitor(store, evaluatePage, (...args) => this.logAction(...args));
     this.eventPages = new Map();
     this.eventBusy = new Set();
     this.chestBusy = new Set();
@@ -39,20 +44,22 @@ export class FuryMonitor {
     try {
       const deadline = Date.now() + 30000;
       const active = () => this.busy.has(id) || this.busy.has('open:' + id) ||
-        this.bagBusy.has(id) || this.eventBusy.has(id) || this.chestBusy.has(id) ||
-        this.bestiary.busy.has(id) || this.historyBusy.has(id);
+        this.legacyBusy.has(id) || this.bagBusy.has(id) || this.eventBusy.has(id) || this.chestBusy.has(id) ||
+        this.hunt.busy.has(id) || this.historyBusy.has(id);
       while (active()) {
         if (Date.now() >= deadline) throw new Error('Conta ainda em operação. Tente novamente.');
         await new Promise(resolve => setTimeout(resolve, 100));
       }
       if (this.discovering) await this.discovering;
-      await this.store.update(id, { furyEnabled: false, bestiaryEnabled: false });
-      await this.syncFury(id);
-      await this.bestiary.tick(id, null, this.store.get(id), this.state(id));
+      await this.store.update(id, { furyEnabled: false, huntMode: 'off' });
+      await this.syncGame(id);
+      await this.hunt.tick(id, null, this.store.get(id), this.state(id));
       await this.store.remove(id);
       this.states.delete(id);
+      this.tierMigrated.delete(id);
       this.eventPages.delete(id);
       this.bagCycles.delete(id);
+      this.legacyPlans.delete(id);
       this.recovery.clear(id);
       return { ok: true };
     } finally { this.removing.delete(id); }
@@ -99,16 +106,106 @@ export class FuryMonitor {
     try { await this.history.action(id, action, status, details); }
     catch (error) { this.state(id).historyError = 'Falha ao salvar histórico: ' + error.message; }
   }
+  rememberLegacy(id, board, order, keep) {
+    const account = this.store.get(id);
+    const page = this.eventPages.get(id);
+    if (!page || !account.gameNickname || this.legacyBusy.has(id)) return null;
+    const target = keep ? board.tiles.filter(tile => tile.active).map(tile => tile.id) : [];
+    const simulation = randomUUID();
+    this.legacyPlans.set(id, { simulation, page, nickname: account.gameNickname, board, target: [...target, ...order] });
+    return simulation;
+  }
+  async quoteLegacy(id, simulation) {
+    const plan = this.legacyPlans.get(id);
+    if (!plan || plan.simulation !== simulation || this.eventPages.get(id) !== plan.page)
+      throw new Error('Simule novamente com a conta conectada.');
+    plan.quote = null;
+    const snapshot = await evaluatePage(plan.page, legacyExpression(plan.nickname, { board: plan.board }), { awaitPromise: true });
+    if (!snapshot?.ok) throw new Error(snapshot?.reason || 'Não foi possível consultar o tabuleiro.');
+    const options = planRedistribution(plan.board, plan.target, snapshot.price, snapshot.resetPrice, snapshot.balance);
+    if (plan.progress) {
+      const { spent, resetCost, method } = plan.progress;
+      options.savings = method === 'nodes' ? Math.max(0, resetCost - spent - options.nodes.cost) : 0;
+    }
+    if (this.legacyPlans.get(id) !== plan) throw new Error('A simulação mudou. Confira os valores novamente.');
+    const quote = randomUUID();
+    plan.quote = { quote, options };
+    const { balance, price, savings, reset, nodes } = options;
+    return { quote, balance, price, savings, previousSpend: plan.progress?.spent,
+      reset: { cost: reset.cost, removed: reset.removed, added: reset.added },
+      nodes: { cost: nodes.cost, removed: nodes.removed, added: nodes.added } };
+  }
+  async applyLegacy(id, quote, method) {
+    const plan = this.legacyPlans.get(id);
+    if (!plan?.quote || plan.quote.quote !== quote || !['nodes', 'reset'].includes(method) ||
+        this.eventPages.get(id) !== plan.page || this.removing.has(id) || this.legacyBusy.has(id) || this.busy.has('open:' + id))
+      throw new Error('Confirmação inválida ou expirada. Confira a simulação.');
+    const { options } = plan.quote;
+    const choice = options[method];
+    if (plan.progress && method === 'reset') throw new Error('A continuação usa apenas os nós restantes.');
+    if ((!choice.removed && !choice.added) || (method === 'reset' && !choice.removed))
+      throw new Error('Não há alterações para aplicar.');
+    if (choice.cost > options.balance) throw new Error('Saldo de gold insuficiente.');
+    this.legacyPlans.delete(id);
+    this.legacyBusy.add(id);
+    try {
+      const deadline = Date.now() + 10000;
+      while (this.busy.has(id) || this.bagBusy.has(id) || this.hunt.busy.has(id) ||
+             this.eventBusy.has(id) || this.chestBusy.has(id)) {
+        if (Date.now() >= deadline) throw new Error('Conta em operação. Simule novamente em instantes.');
+        await new Promise(resolve => setTimeout(resolve, 100));
+      }
+      if (this.eventPages.get(id) !== plan.page) throw new Error('A sessão mudou. Simule novamente.');
+      const request = { board: plan.board, target: plan.target, steps: choice.steps, cost: choice.cost,
+        price: options.price, resetPrice: options.reset.cost };
+      let result;
+      try {
+        result = await evaluatePage(plan.page, legacyExpression(plan.nickname, request), { awaitPromise: true, timeout: 30000 });
+      } catch {
+        throw new Error('Resposta incerta. Confira o tabuleiro no jogo antes de simular novamente.');
+      }
+      const state = this.state(id);
+      if (result?.board && state.identity) state.identity.legacy = result.board;
+      const details = { method: method === 'nodes' ? 'Por nós' : 'Reset completo', moedas: result?.charged };
+      if (!result?.ok) {
+        const reason = result?.reason || 'Resposta incerta do jogo.';
+        await this.logAction(id, 'legacy', 'interrompido', { ...details, reason });
+        const progress = result?.completed === 1 ? '1 alteração confirmada. ' :
+          result?.completed ? result.completed + ' alterações confirmadas. ' : '';
+        if (!result?.completed || !result.board) throw new Error(progress + reason);
+        // Keep the original target, but invalidate the consumed confirmation.
+        // A continuation must be quoted against the newly confirmed board.
+        const previous = plan.progress || { spent: 0, resetCost: options.reset.cost, method };
+        const simulation = randomUUID();
+        this.legacyPlans.set(id, { ...plan, simulation, board: result.board, quote: null,
+          progress: { ...previous, spent: previous.spent + result.charged } });
+        return { interrupted: progress + reason, simulation };
+      }
+      const saved = method === 'nodes' ? options.savings : 0;
+      let total = this.store.get(id).legacySavings ?? 0;
+      if (saved > 0) {
+        try { total = await this.store.recordLegacySavings(id, saved); }
+        catch { throw new Error('Board aplicado. Falha ao gravar a economia no disco.'); }
+      }
+      await this.logAction(id, 'legacy', 'ok', { ...details, saved });
+      return { spent: (plan.progress?.spent ?? 0) + result.charged, saved, total };
+    } finally {
+      this.legacyBusy.delete(id);
+      void this.tick(id);
+    }
+  }
   async searchLoot(id, request) {
     const account = this.store.get(id);
     const nickname = account.gameNickname || this.state(id).identity?.nickname;
+    if (request?.grades === true && !nickname) return { ok: true, grades: gradeCatalog() };
     if (!nickname) throw new Error('Conecte a conta para consultar o catálogo.');
     const query = typeof request?.query === 'string' ? request.query.trim().slice(0, 80) : '';
     const itemId = typeof request?.itemId === 'string' ? request.itemId.slice(0, 120) : undefined;
     for (const page of await findProfilePages(this.profile(id), account.browser)) {
-      const result = await evaluatePage(page, lootExpression(nickname, { query, itemId }), { timeout: 15000 });
+      const result = await evaluatePage(page, lootExpression(nickname, { query, itemId, grades: request?.grades === true }), { timeout: 15000 });
       if (result?.ok) return result;
     }
+    if (request?.grades === true) return { ok: true, grades: gradeCatalog() };
     throw new Error('Sessão ou catálogo do jogo indisponível.');
   }
   async collectClears(id, page, nickname) {
@@ -126,59 +223,24 @@ export class FuryMonitor {
     finally { this.historyBusy.delete(id); }
   }
   resetBags(id) { this.bagCycles.delete(id); }
-  async runTier(id, page, state) {
+  async runOwl(id, page, state, evaluate = evaluatePage) {
     const account = this.store.get(id);
-    if (!account.tierEnabled || !account.tierSelections?.length) return;
-    const previous = state.tier || {};
-    const nickname = account.gameNickname || state.identity?.nickname;
-    if (!nickname) return;
-    let attempted = null;
+    if (huntMode(account) === 'bag' || !state.identity?.owl?.available || state.owl?.pending) return;
+    const nickname = account.gameNickname || state.identity.nickname;
+    state.owl = { pending: true };
     try {
-      const selections = account.tierSelections;
-      const inspection = await evaluatePage(page, tierExpression('inspect', nickname, selections), { awaitPromise: true });
-      if (!inspection?.ok) { state.tier = { ...previous, status: inspection?.reason || 'Forja indisponível.' }; return; }
-      // Older versions saved the attempt before submitting it, without recording
-      // an outcome. Recheck a still-present donor once when no action was logged.
-      const attempts = account.tierAttempts || [];
-      const rechecked = account.tierLegacyRechecked || [];
-      let priorActions = null;
-      if (this.history && inspection.candidates.some(c => attempts.includes(tierAttemptKey(c)) &&
-          !rechecked.includes(tierAttemptKey(c)))) {
-        priorActions = (await this.history.list(id, { type: 'action', limit: 500 })).entries
-          .filter(row => row.action === 'tier');
+      const result = await evaluate(page, owlExpression(nickname), { awaitPromise: true, timeout: 20000 });
+      if (!result) return;
+      if (result.ok) {
+        state.identity.owl.seconds = result.seconds;
+        await this.logAction(id, 'owl', 'ok', { moedas: result.moedas, seconds: result.seconds });
+      } else {
+        await this.logAction(id, 'owl', 'recusada', { reason: result.reason });
       }
-      const canRetryLegacy = c => {
-        const key = tierAttemptKey(c);
-        return !!priorActions && !rechecked.includes(key) && !priorActions.some(row =>
-          row.details?.hero === c.hero && row.details?.slot === c.slot && row.details?.tier === c.tier);
-      };
-      const candidate = inspection.candidates.find(c => !attempts.includes(tierAttemptKey(c)) || canRetryLegacy(c));
-      if (!candidate) {
-        const reasons = (inspection.diagnostics || []).map(d =>
-          d.hero + ' · espaço ' + (d.slot + 1) + ': ' +
-          (inspection.candidates.some(c => c.hero === d.hero && c.slot === d.slot)
-            ? 'Cópias já tentadas' : d.reason));
-        state.tier = { ...previous, status: reasons.join(' | ') || 'Aguardando cópia compatível.' }; return;
-      }
-      if (!this.store.get(id).tierEnabled) return;
-      const key = tierAttemptKey(candidate);
-      const retryLegacy = attempts.includes(key) && canRetryLegacy(candidate);
-      if (!await this.store.recordTierAttempt(id, key, retryLegacy)) return;
-      if (!this.store.get(id).tierEnabled) return;
-      attempted = candidate;
-      const result = await evaluatePage(page, tierExpression('attempt', nickname, selections, candidate),
-        { awaitPromise: true, timeout: 28000 });
-      if (result?.submitted === false && !retryLegacy) await this.store.releaseTierAttempt(id, key);
-      const outcome = result?.outcome === 'tier_subiu' ? 'Tier aumentado'
-        : result?.outcome === 'tier_falhou' ? 'Tentativa falhou'
-        : result?.ok ? 'Tentativa enviada' : result?.reason || 'Tentativa recusada';
-      state.tier = { status: outcome + ' · ' + candidate.hero + ' · espaço ' + (candidate.slot + 1),
-        attempts: (previous.attempts || 0) + 1 };
-      if (result?.submitted !== false) await this.logAction(id, 'tier', result?.ok ? (result.outcome || 'enviado') : 'recusado',
-        { hero: candidate.hero, slot: candidate.slot, tier: candidate.tier, reason: result?.reason });
     } catch (error) {
-      state.tier = { ...previous, status: 'Forja · ' + error.message };
-      if (attempted) await this.logAction(id, 'tier', 'incerto', { hero: attempted.hero, slot: attempted.slot });
+      await this.logAction(id, 'owl', 'incerta', { reason: error.message });
+    } finally {
+      delete state.owl;
     }
   }
   async runBags(id, page, account, state) {
@@ -194,7 +256,8 @@ export class FuryMonitor {
       if (cycle.phase === 'animation' && cycle.animationDeadline < Date.now())
         throw new Error('A animação demorou além do esperado. Revise a abertura.');
       const tierSelections = account.tierEnabled ? account.tierSelections || [] : [];
-      const inventory = await evaluatePage(page, bagExpression('inspect', tierSelections), { awaitPromise: true });
+      const rules = account.inventoryRules?.[mode];
+      const inventory = await evaluatePage(page, bagExpression('inspect', tierSelections, rules), { awaitPromise: true });
       if (cycle.halted) {
         state.bags = { status: cycle.error, halted: true }; return;
       }
@@ -208,11 +271,13 @@ export class FuryMonitor {
       if (step.action === 'wait') return;
       if (step.action === 'equip' && ++cycle.equips > 3)
         throw new Error('Recomendações persistem. Revise a bolsa antes de reativar.');
-      if (inventoryMode(this.store.get(id)) !== mode) return;
+      const current = this.store.get(id);
+      if (inventoryMode(current) !== mode || current.inventoryRules?.[mode] !== rules) return;
       if (['dismantle', 'sell'].includes(step.action) && !cycle.equipmentVerified)
         throw new Error('Equipamento ainda não verificado. Desmanche bloqueado.');
       attemptedAction = step.action;
-      const result = await evaluatePage(page, bagExpression(step.action, tierSelections), { awaitPromise: true, timeout: 32000 });
+      const result = await evaluatePage(page, bagExpression(step.action, tierSelections, rules), { awaitPromise: true, timeout: 32000 });
+      if (result?.tierPending) return;
       if (!result?.ok) throw new Error(result?.reason || 'Operação recusada.');
       await this.logAction(id, 'bags_' + step.action, result.skipped ? 'sem alteração' : 'ok');
       if (step.action === 'open') {
@@ -230,15 +295,65 @@ export class FuryMonitor {
       state.bags = { status: cycle.error, halted: true };
     }
   }
-  async syncFury(id) {
+  async migrateTierAttempts(id, account) {
+    // The previous version saved the donor even after a confirmed failed roll.
+    // Only the last recorded attempt for a slot can match that old history entry.
+    if (account.tierAttempts?.length && this.history) {
+      const history = await this.history.list(id, { type: 'action', limit: 500 });
+      const latest = new Map();
+      for (const key of account.tierAttempts) {
+        let parsed;
+        try { parsed = JSON.parse(key); } catch { continue; }
+        if (!Array.isArray(parsed)) continue;
+        const [hero, slot, , tier] = parsed;
+        latest.set(JSON.stringify([hero, slot, tier]), key);
+      }
+      const reviewed = new Set();
+      for (const row of history.entries) {
+        if (row.action !== 'tier') continue;
+        const { hero, slot, tier, key } = row.details || {};
+        const target = JSON.stringify([hero, slot, tier]);
+        const attempt = key || latest.get(target);
+        latest.delete(target);
+        if (!attempt || reviewed.has(attempt)) continue;
+        reviewed.add(attempt);
+        if (row.status === 'tier_falhou' || (row.status === 'recusado' && tierResource(row.details.reason)))
+          await this.store.releaseTierAttempt(id, attempt);
+      }
+    }
+  }
+  async syncGame(id, reset = false) {
     const page = this.eventPages.get(id);
     if (!page) return;
     const account = this.store.get(id);
     const state = this.state(id);
-    const settings = { enabled: account.furyEnabled && !this.removing.has(id),
+    const selections = account.tierEnabled && !this.removing.has(id) ? account.tierSelections : [];
+    const settings = { selections, reset, attempts: account.tierAttempts || [],
+      enabled: account.furyEnabled && !this.removing.has(id),
       mode: account.furyMode || 'all', nickname: state.identity?.nickname?.toLowerCase() };
     try {
-      const result = await evaluatePage(page, furyWatcherExpression(settings));
+      if (selections?.length && !this.tierMigrated.has(id)) {
+        await this.migrateTierAttempts(id, account);
+        this.tierMigrated.add(id);
+        settings.attempts = account.tierAttempts || [];
+      }
+      const result = await evaluatePage(page, gameWatcherExpression(settings));
+      if (selections?.length) {
+        state.tier = { ...state.tier, status: result.tierStatus || 'Aguardando equipamento.' };
+      }
+      for (const action of result.tierResults) {
+        const { candidate, outcome, reason, uncertain } = action;
+        const key = tierAttemptKey(candidate);
+        if (outcome === 'tier_falhou' || action.resource)
+          await this.store.releaseTierAttempt(id, key);
+        else await this.store.recordTierAttempt(id, key);
+        const status = outcome || (uncertain ? 'incerto' : action.ok ? 'enviado' : 'recusado');
+        state.tier = { status: (outcome === 'tier_subiu' ? 'Tier aumentado' :
+          outcome === 'tier_falhou' ? 'Tentativa falhou' : reason || status) + ' · ' + candidate.hero +
+          ' · espaço ' + (candidate.slot + 1), attempts: (state.tier?.attempts || 0) + 1 };
+        await this.logAction(id, 'tier', status, { hero: candidate.hero, slot: candidate.slot,
+          tier: candidate.tier, key, reason });
+      }
       state.status = result.status;
       for (const action of result.results) {
         if (action.ok) {
@@ -250,27 +365,33 @@ export class FuryMonitor {
         }
       }
     } catch (error) {
-      state.status = 'Fury · ' + error.message;
+      state.status = 'Monitor · ' + error.message;
+      if (selections?.length) state.tier = { ...state.tier, status: state.status };
     }
   }
-  stopFury(id) {
+  stopGame(id) {
     const page = this.eventPages.get(id);
-    if (page) void evaluatePage(page, furyWatcherExpression({ enabled: false })).catch(() => {});
+    if (page) void evaluatePage(page, gameWatcherExpression({ enabled: false })).catch(() => {});
     this.eventPages.delete(id);
   }
   async runStreamChest(id) {
-    if (this.removing.has(id)) return;
+    if (this.removing.has(id) || this.legacyBusy.has(id)) return;
     if (this.chestBusy.has(id)) return;
     let account;
     try { account = this.store.get(id); } catch { return; }
-    if (!account.streamChestEnabled) return;
     const state = this.state(id), page = this.eventPages.get(id);
     const nickname = account.gameNickname || state.identity?.nickname;
     if (!page || !nickname) { state.streamChest = { status: 'Aguardando sessão.' }; return; }
     this.chestBusy.add(id);
     try {
-      const result = await evaluatePage(page, streamChestExpression(nickname), { awaitPromise: true, timeout: 22000 });
-      if (result?.status === 'collected') {
+      const result = await evaluatePage(page, streamChestExpression(nickname, !!account.streamChestEnabled), { awaitPromise: true, timeout: 22000 });
+      if (result?.status === 'champion_requested') {
+        state.championChest = { status: 'Baú do Campeão solicitado.' };
+        await this.logAction(id, 'champion_chest', 'requested', {});
+      } else if (result?.status === 'champion_rejected' || result?.status === 'champion_uncertain') {
+        state.championChest = { status: 'Baú do Campeão · ' + result.reason };
+        await this.logAction(id, 'champion_chest', result.status, { reason: result.reason });
+      } else if (result?.status === 'collected') {
         await this.store.recordStreamChest(id, result.points);
         state.streamChest = { status: 'Stream Chest coletado.' };
         await this.logAction(id, 'stream_chest', 'ok', { points: result.points });
@@ -283,7 +404,7 @@ export class FuryMonitor {
     finally { this.chestBusy.delete(id); }
   }
   async runEvents(id) {
-    if (this.removing.has(id)) return;
+    if (this.removing.has(id) || this.legacyBusy.has(id)) return;
     if (this.eventBusy.has(id)) return;
     const page = this.eventPages.get(id);
     let account;
@@ -313,14 +434,14 @@ export class FuryMonitor {
   async changeBrowser(id, browser) {
     const account = this.store.get(id);
     if ((account.browser || 'chrome') === browser) return;
-    if (this.busy.has('open:' + id) || this.removing.has(id)) throw new Error('Aguarde a operação da conta terminar.');
+    if (this.busy.has('open:' + id) || this.removing.has(id) || this.legacyBusy.has(id)) throw new Error('Aguarde a operação da conta terminar.');
     this.busy.add('open:' + id);
     try {
-      if (this.busy.has(id) || this.bagBusy.has(id) || this.bestiary.busy.has(id) ||
+      if (this.busy.has(id) || this.bagBusy.has(id) || this.hunt.busy.has(id) ||
           this.eventBusy.has(id) || this.chestBusy.has(id))
         throw new Error('Conta em operação. Tente novamente em instantes.');
       await this.store.update(id, { browser });
-      this.stopFury(id);
+      this.stopGame(id);
       this.recovery.clear(id);
       this.resetBags(id);
       const state = this.state(id);
@@ -329,6 +450,7 @@ export class FuryMonitor {
   }
   async open(id, restart = false, manual = false) {
     const account = this.store.get(id);
+    if (this.legacyBusy.has(id)) throw new Error('Aguarde a aplicação do Legacy Board.');
     if (account.source === 'discovered') {
       if (manual) throw new Error('Faça login no perfil original.');
       if ((await findProfilePages(this.profile(id), account.browser)).length) return { ok: true };
@@ -342,7 +464,7 @@ export class FuryMonitor {
         const state = this.state(id);
         state.manualLogin = manual;
         if (manual) {
-          this.stopFury(id);
+          this.stopGame(id);
           state.identity = null;
           state.mapping = null;
         }
@@ -355,7 +477,7 @@ export class FuryMonitor {
     finally { this.busy.delete('open:' + id); }
   }
   async tick(id) {
-    if (this.removing.has(id)) return;
+    if (this.removing.has(id) || this.legacyBusy.has(id)) return;
     if (this.busy.has(id) || this.busy.has('open:' + id)) return;
     this.busy.add(id);
     const state = this.state(id);
@@ -363,17 +485,18 @@ export class FuryMonitor {
       const account = this.store.get(id);
       if (state.manualLogin) return;
       const { pages, connected } = await inspectProfileTargets(this.profile(id), account.browser);
-      state.identity = null;
-      state.mapping = null;
-      let page, identity;
+      let page, identity, mapping;
       for (const candidate of pages) {
-        const result = await evaluatePage(candidate, identityExpression).catch(() => null);
+        const telemetry = await evaluatePage(candidate, gameTelemetryExpression).catch(() => null);
+        const result = telemetry?.identity;
         if (!result?.connected || !result.nickname) continue;
         if (account.gameNickname && result.nickname.toLowerCase() !== account.gameNickname.toLowerCase()) continue;
-        page = candidate; identity = result; break;
+        page = candidate; identity = result; mapping = telemetry.mapping; break;
       }
       if (!page) {
-        this.stopFury(id);
+        state.identity = null;
+        state.mapping = null;
+        this.stopGame(id);
         state.recovery = account.recoveryEnabled !== false
           ? await this.recovery.check(id, this.profile(id), account.browser) : null;
         if (account.recoveryEnabled === false) this.recovery.clear(id);
@@ -387,26 +510,24 @@ export class FuryMonitor {
       }
       if (!account.gameNickname) await this.store.importSession(this.profile(id), identity.nickname, account.browser);
       state.identity = identity;
-      if (this.eventPages.get(id) !== page) this.stopFury(id);
+      if (this.eventPages.get(id) !== page) this.stopGame(id);
       this.eventPages.set(id, page);
-      await this.syncFury(id);
-      const mapping = await evaluatePage(page, `(${mapGameScreen})((${findFuryButton}))`);
+      await this.syncGame(id);
       state.mapping = mapping;
       if (mapping?.game) { this.recovery.clear(id); state.recovery = null; }
       else if (account.recoveryEnabled !== false) state.recovery = await this.recovery.check(id, this.profile(id), account.browser);
       else { this.recovery.clear(id); state.recovery = null; }
       if (!identity?.connected) { state.status = 'Aguardando login'; return; }
       void this.collectClears(id, page, identity.nickname);
-      void this.bestiary.tick(id, page, this.store.get(id), state);
+      void this.hunt.tick(id, page, this.store.get(id), state);
+      await this.runOwl(id, page, state);
       if (!this.bagBusy.has(id)) {
         this.bagBusy.add(id);
-        void (async () => {
-          await this.runTier(id, page, state);
-          await this.runBags(id, page, this.store.get(id), state);
-        })().catch(error => { state.tier = { status: error.message }; })
+        void this.runBags(id, page, this.store.get(id), state)
+          .catch(error => { state.bags = { status: error.message }; })
           .finally(() => this.bagBusy.delete(id));
       }
-    } catch (error) { this.stopFury(id); state.identity = null; state.mapping = null; state.status = error.message; }
+    } catch (error) { this.stopGame(id); state.identity = null; state.mapping = null; state.status = error.message; }
     finally { this.busy.delete(id); }
   }
   start() {
@@ -416,7 +537,7 @@ export class FuryMonitor {
     this.eventTimer = setInterval(() => {
       for (const account of this.store.accounts) {
         if (account.eventsEnabled) void this.runEvents(account.id);
-        if (account.streamChestEnabled) void this.runStreamChest(account.id);
+        void this.runStreamChest(account.id);
       }
     }, 1000);
     void this.discover();
@@ -426,7 +547,7 @@ export class FuryMonitor {
     clearInterval(this.timer);
     clearInterval(this.discoveryTimer);
     clearInterval(this.eventTimer);
-    for (const id of this.eventPages.keys()) this.stopFury(id);
+    for (const id of this.eventPages.keys()) this.stopGame(id);
   }
 }
 

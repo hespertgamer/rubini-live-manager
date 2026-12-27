@@ -1,7 +1,9 @@
 import { app, BrowserWindow, ipcMain } from 'electron';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { AccountStore, inventoryMode } from './accounts.js';
+import { Worker } from 'node:worker_threads';
+import { offlineBoard } from './legacy.js';
+import { AccountStore, inventoryMode, huntMode } from './accounts.js';
 import { FuryMonitor } from './monitor.js';
 import { HistoryStore } from './history.js';
 import { registerUpdater } from './updater.js';
@@ -9,6 +11,21 @@ import { registerUpdater } from './updater.js';
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 let window;
 let monitor;
+const simulations = new Set();
+async function simulateBoard(id, board, options) {
+  if (simulations.has(id)) throw new Error('Já existe uma simulação em andamento.');
+  simulations.add(id);
+  try {
+    return await new Promise((resolve, reject) => {
+      const worker = new Worker(new URL('./legacy-worker.js', import.meta.url), { workerData: { board, options } });
+      worker.once('message', result => result.error ? reject(new Error(result.error)) : resolve(result));
+      worker.once('error', reject);
+      worker.once('exit', () => reject(new Error('A simulação foi interrompida.')));
+    });
+  } finally {
+    simulations.delete(id);
+  }
+}
 if (!app.requestSingleInstanceLock()) {
   app.quit();
 } else {
@@ -23,7 +40,8 @@ if (!app.requestSingleInstanceLock()) {
       if (!window || event.sender !== window.webContents || event.senderFrame !== window.webContents.mainFrame)
         throw new Error('Acesso negado.');
       if (route === 'accounts' && body === undefined)
-        return store.accounts.map(({ bridgeToken, bestiaryProgress, bestiaryHistory, tierAttempts, tierLegacyRechecked, ...account }) => ({ ...account, ...monitor.state(account.id) }));
+        return store.accounts.map(({ bridgeToken, bestiaryProgress, bestiaryHistory, tierAttempts, tierLegacyRechecked, ...account }) =>
+          ({ ...account, huntMode: huntMode(account), ...monitor.state(account.id) }));
       if (route === 'discovery' && body === undefined) return monitor.discovery;
       if (route === 'history/live' && body === undefined) {
         const batches = await Promise.all(store.accounts.map(async account => {
@@ -34,10 +52,28 @@ if (!app.requestSingleInstanceLock()) {
       }
       if (route === 'discovery/scan' && body && typeof body === 'object') return monitor.discover();
       if (route === 'accounts' && body && typeof body === 'object') return store.create(body.displayName);
-      const match = typeof route === 'string' && /^accounts\/([a-f0-9-]+)\/(open|login|update|remove|history|loot)$/.exec(route);
+      const match = typeof route === 'string' && /^accounts\/([a-f0-9-]+)\/(open|login|update|remove|history|loot|legacy)$/.exec(route);
       if (!match || !body || typeof body !== 'object') throw new Error('Operação inválida.');
       const [, id, action] = match;
       if (action === 'loot') return monitor.searchLoot(id, body);
+      if (action === 'legacy') {
+        store.get(id);
+        if (body.action === 'quote') return monitor.quoteLegacy(id, body.simulation);
+        if (body.action === 'apply') return monitor.applyLegacy(id, body.quote, body.method);
+        const board = monitor.state(id).identity?.legacy || offlineBoard;
+        if (body.action === 'priorities') {
+          await store.saveLegacyPriorities(id, body.priorities, board);
+          return { ok: true };
+        }
+        if (!body.priorities) return board;
+        const keep = board.points != null && body.keep === true;
+        const result = await simulateBoard(id, board, {
+          priorities: body.priorities, points: board.points ?? body.points,
+          keep
+        });
+        if (board.points != null) result.simulation = monitor.rememberLegacy(id, board, result.order, keep);
+        return result;
+      }
       if (action === 'history') { store.get(id); return history.list(id, body); }
       if (action === 'open' || action === 'login') return monitor.open(id, body.restart === true, action === 'login');
       if (action === 'update') {
@@ -46,6 +82,9 @@ if (!app.requestSingleInstanceLock()) {
           return { ok: true };
         }
         const previous = inventoryMode(store.get(id));
+        const changingHunt = 'huntMode' in body || 'bestiaryEnabled' in body;
+        if (changingHunt && (monitor.hunt.busy.has(id) || monitor.state(id).owl?.pending))
+          throw new Error('Hunt ou compra da Bênção da Coruja em andamento. Tente novamente em instantes.');
         if (('inventoryMode' in body || 'bagsEnabled' in body) && monitor.bagBusy.has(id))
           throw new Error('Inventário em operação. Aguarde a conclusão para trocar o modo.');
         if (body.resetTierAttempts && monitor.bagBusy.has(id))
@@ -53,13 +92,17 @@ if (!app.requestSingleInstanceLock()) {
         if ((body.tierEnabled === true || 'tierSelections' in body) && monitor.bagBusy.has(id))
           throw new Error('Inventário em operação. Aguarde para alterar a seleção de tier.');
         await store.update(id, body);
-        if ('furyEnabled' in body || 'furyMode' in body) await monitor.syncFury(id);
+        if (['furyEnabled', 'furyMode', 'tierEnabled', 'tierSelections', 'resetTierAttempts'].some(key => key in body))
+          await monitor.syncGame(id, body.resetTierAttempts === true);
         await monitor.logAction(id, 'settings', 'ok', { fields: Object.keys(body).filter(k =>
-          ['furyEnabled', 'furyMode', 'inventoryMode', 'bagThreshold', 'bestiaryEnabled', 'bestiarySamples', 'eventsEnabled', 'streamChestEnabled',
+          ['furyEnabled', 'furyMode', 'inventoryMode', 'inventoryRules', 'bagThreshold', 'huntMode', 'bestiaryEnabled', 'bestiarySamples', 'eventsEnabled', 'streamChestEnabled',
             'tierEnabled', 'tierSelections', 'recoveryEnabled', 'resetTierAttempts'].includes(k)) });
         if (previous !== inventoryMode(store.get(id))) monitor.resetBags(id);
-        if (body.bestiaryEnabled === false && !monitor.bestiary.busy.has(id))
-          await monitor.bestiary.tick(id, null, store.get(id), monitor.state(id));
+        if (changingHunt) {
+          const state = monitor.state(id);
+          await monitor.hunt.tick(id, null, store.get(id), state);
+          void monitor.tick(id);
+        }
       }
       if (action === 'remove') {
         return monitor.removeAccount(id);

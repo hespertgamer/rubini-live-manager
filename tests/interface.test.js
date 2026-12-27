@@ -2,6 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import vm from 'node:vm';
+import { gradeCatalog } from '../src/loot.js';
+import { offlineBoard } from '../src/legacy.js';
 
 class Element {
   constructor(tag = 'div') { this.tag = tag; this.children = []; this.dataset = {}; this.attributes = {}; }
@@ -19,6 +21,11 @@ class Element {
     return null;
   }
   matches() { return false; }
+  showModal() { this.open = true; }
+  close() { this.open = false; }
+  focus() {}
+  get isConnected() { return true; }
+  style = { setProperty() {} };
 }
 
 test('interface alterna contas e seções sem reconstruir controles a cada atualização', async () => {
@@ -35,12 +42,24 @@ test('interface alterna contas e seções sem reconstruir controles a cada atual
   const accounts = ['a', 'b'].map(id => ({ id, displayName: id, furyEnabled: true,
     identity: { connected: true, nickname: id, characters: [], tierCatalog: [] } }));
   const calls = [];
-  const context = vm.createContext({ document, Intl, Date, Map, Set, JSON, setInterval() {},
+  let search;
+  let failUpdate = false;
+  const context = vm.createContext({ document, Intl, Date, Map, Set, JSON, structuredClone, setInterval() {},
+    setTimeout: task => { search = task; }, clearTimeout() {},
     window: { rubiniManager: {
       updateInfo: async () => ({ version: '1.0.2', canInstall: false }),
       onUpdate() {},
-      request: async route => {
+      request: async (route, body) => {
         calls.push(route);
+        if (route === 'accounts/b/legacy' && body.action === 'priorities') {
+          accounts[1].legacyPriorities = structuredClone(body.priorities);
+          return { ok: true };
+        }
+        if (route === 'accounts/b/loot') return body.grades ? { grades: gradeCatalog() } : { items: [boots] };
+        if (route === 'accounts/b/update') {
+          if (failUpdate) throw new Error('Erro de gravação');
+          Object.assign(accounts[1], structuredClone(body));
+        }
         return route === 'accounts' ? accounts : route === 'discovery' ? { status: 'Ativo' } : [];
       }
     } } });
@@ -48,15 +67,144 @@ test('interface alterna contas e seções sem reconstruir controles a cada atual
   await vm.runInContext('refresh()', context);
   const panel = nodes.get('#accounts').children[0];
   accounts[0].clicks = 12;
+  accounts[0].identity.hunts = {
+    current: 2, exp: { phase: 66, rate: 1200.5, currentRate: 92 },
+    gold: { phase: 41, rate: 250, currentRate: 80 }, bag: { phase: 12, rate: 1.25, currentRate: 0.5 }
+  };
   await vm.runInContext('refresh()', context);
   assert.equal(nodes.get('#accounts').children[0], panel);
+  const indicator = panel.children.find(item => item.className === 'hunt-indicator');
+  assert.equal(indicator.children[0].children[1].textContent, 'Episódio 1 · Fase 2');
+  assert.equal(indicator.children[0].children[2].textContent, '92 XP/min · 80 moedas/min · 0,5 bags/min');
+  assert.deepEqual(indicator.children.slice(1, 4).map(row => row.children[1].textContent),
+    ['Episódio 7 · Fase 6', 'Episódio 5 · Fase 1', 'Episódio 2 · Fase 2']);
+  assert.deepEqual(indicator.children.slice(1, 4).map(row => row.children[2].textContent),
+    ['1.200,5 XP/min', '250 moedas/min', '1,25 bags/min']);
+  accounts[0].identity.owl = { available: true, seconds: 10500, price: 56000 };
+  await vm.runInContext('refresh()', context);
+  assert.match(indicator.lastElementChild.textContent, /2h 55min · Compra automática · 56.000 moedas/);
+  accounts[0].huntMode = 'bag';
+  await vm.runInContext('refresh()', context);
+  assert.match(nodes.get('#accounts').children[0].children[2].lastElementChild.textContent, /Compras pausadas em Por Bag/);
+  accounts[0].huntMode = 'off';
+  await vm.runInContext('refresh()', context);
+  assert.equal(vm.runInContext('phaseLabel(12, 5)', context), 'Episódio 3 · Fase 2');
+  assert.match(vm.runInContext("terminalLine({ type: 'action', action: 'hunt_exp', details: { phase: 10, perEpisode: 5 } })", context),
+    /Episódio 2 · Fase 5/);
+  nodes.get('#accounts').children[0].children[1].children[1].onclick();
+  const hunt = nodes.get('#accounts').children[0].children[3].children[0];
+  assert.deepEqual(hunt.children[1].children.map(choice => choice.textContent), ['Por EXP', 'Por Gold', 'Por Bag', 'Por Bestiário']);
+  hunt.children[1].children[1].onclick();
+  assert.equal(hunt.lastElementChild.lastElementChild.textContent, 'Ativar Por Gold');
+  hunt.children[1].children[2].onclick();
+  assert.equal(hunt.lastElementChild.lastElementChild.textContent, 'Ativar Por Bag');
+  hunt.children[1].children[3].onclick();
+  assert.equal(hunt.lastElementChild.lastElementChild.textContent, 'Ativar Por Bestiário');
   nodes.get('#account-nav').children[1].onclick();
   assert.notEqual(nodes.get('#accounts').children[0], panel);
+  assert.equal(nodes.get('#accounts').children[0].children[2].children[0].children[1].textContent, 'Aguardando dados do jogo');
   const tabs = nodes.get('#accounts').children[0].children[1];
-  tabs.children[1].onclick();
-  assert.equal(tabs.children[1].textContent, 'Personagens');
+  tabs.children[2].onclick();
+  assert.equal(tabs.children[2].textContent, 'Personagens');
   assert.equal(vm.runInContext('selectedId', context), 'b');
   assert.equal(vm.runInContext('activeTab', context), 'heroes');
   await vm.runInContext("openBrowser('b')", context);
   assert.equal(calls.at(-1), 'accounts/b/open');
+
+  const boots = { id: 'boots', name: 'Botas' };
+  const helmet = { id: 'helmet', name: 'Capacete' };
+  accounts[1].inventoryRules = {
+    sell: { allow: [boots], deny: [helmet], tier10: true },
+    dismantle: { allow: [helmet], deny: [boots], tier10: false }
+  };
+  await vm.runInContext("openInventoryRules(currentAccount, 'sell')", context);
+  const dialog = nodes.get('#inventory-dialog');
+  const copy = dialog.children[1].lastElementChild;
+  assert.equal(copy.textContent, 'Copiar listas para Desmanchar');
+  await copy.onclick();
+  assert.deepEqual(accounts[1].inventoryRules.dismantle, { allow: [boots], deny: [helmet], tier10: false });
+  assert.equal(copy.textContent, 'Copiar listas para Vender');
+  const content = dialog.children[3];
+  assert.equal(content.querySelector('input').checked, false);
+  const rows = index => content.children[3].children[index].children[1];
+  assert.equal(rows(0).lastElementChild.children[0].textContent, 'Botas');
+  assert.equal(rows(1).lastElementChild.children[0].textContent, 'Capacete');
+  await rows(0).lastElementChild.lastElementChild.onclick();
+  assert.deepEqual(accounts[1].inventoryRules.dismantle.allow, []);
+  dialog.children[1].children[0].onclick();
+  assert.equal(rows(0).lastElementChild.children[0].textContent, 'Botas');
+  dialog.children[1].children[1].onclick();
+  await copy.onclick();
+  assert.deepEqual(accounts[1].inventoryRules.sell, { allow: [], deny: [helmet], tier10: true });
+  assert.deepEqual(accounts[1].inventoryRules.dismantle, { allow: [], deny: [helmet], tier10: false });
+  const form = content.children[3].children[0].lastElementChild;
+  const input = form.querySelector('input');
+  assert.equal(form.children[1].textContent, 'Adicionar');
+  input.value = 'Botas';
+  input.oninput();
+  await search();
+  form.lastElementChild.querySelector('button').onclick();
+  const adding = form.onsubmit({ preventDefault() {} });
+  const tier = content.querySelector('input');
+  tier.checked = false;
+  tier.onchange();
+  await adding;
+  assert.deepEqual(accounts[1].inventoryRules.sell, { allow: [boots], deny: [helmet], tier10: false });
+  assert.equal(dialog.open, true);
+  const footer = dialog.lastElementChild;
+  assert.equal(footer.children[0].textContent, 'Regras salvas');
+  failUpdate = true;
+  tier.checked = true;
+  await tier.onchange();
+  assert.equal(footer.children[1].hidden, false);
+  failUpdate = false;
+  await footer.children[1].onclick();
+  assert.equal(accounts[1].inventoryRules.sell.tier10, true);
+  assert.equal(footer.children[1].hidden, true);
+  assert.equal(footer.lastElementChild.textContent, 'Fechar');
+  const grades = () => content.children[2].lastElementChild.children;
+  assert.equal(grades()[4].textContent, 'Legendary');
+  await grades()[4].onclick();
+  assert.deepEqual(accounts[1].inventoryRules.sell.deny, [helmet, { grade: 'dourado' }]);
+  assert.equal(grades()[4].attributes['aria-pressed'], 'true');
+  await copy.onclick();
+  assert.deepEqual(accounts[1].inventoryRules.dismantle.deny, [helmet, { grade: 'dourado' }]);
+  await grades()[3].onclick();
+  assert.deepEqual(accounts[1].inventoryRules.dismantle.deny, [helmet, { grade: 'epico' }]);
+  assert.equal(grades().filter(button => button.attributes['aria-pressed'] === 'true').length, 1);
+  await grades()[3].onclick();
+  assert.deepEqual(accounts[1].inventoryRules.dismantle.deny, [helmet]);
+  const legacySource = await readFile(new URL('../public/legacy.js', import.meta.url), 'utf8');
+  vm.runInContext(legacySource, context);
+  accounts[1].identity.legacy = { ...structuredClone(offlineBoard), points: 42, free: 41 };
+  accounts[1].identity.legacy.tiles[3].active = true;
+  const legacy = vm.runInContext('legacyPanel(currentAccount)', context);
+  const priorities = legacy.children.find(node => node.className === 'legacy-priorities');
+  const check = (group, index) => priorities.children[group].lastElementChild.children[index].querySelector('input');
+  check(0, 0).checked = true;
+  const saving = check(0, 0).onchange();
+  check(0, 2).checked = true;
+  check(0, 2).onchange();
+  check(2, 3).checked = true;
+  check(2, 3).onchange();
+  await saving;
+  assert.deepEqual(accounts[1].legacyPriorities, [['dano', 'xp'], [], ['sorte'], []]);
+  vm.runInContext('legacyViews.clear()', context);
+  const reopened = vm.runInContext('legacyPanel(currentAccount)', context);
+  const groups = reopened.children.find(node => node.className === 'legacy-priorities');
+  assert.equal(groups.children[0].children[0].lastElementChild.textContent, 'Dano · XP');
+  assert.equal(groups.children[2].children[0].lastElementChild.textContent, 'Loot Luck');
+  const selected = [2, 3, 7, 8, 9, 10, 12, 13, 15, 18, 27, 31, 32, 35, 38, 39, 40, 46, 50, 59, 61, 70];
+  accounts[1].identity.legacy.tiles.forEach(tile => { tile.active = selected.includes(tile.id); });
+  accounts[1].identity.legacy.free = 13;
+  accounts[1].legacyPriorities = [[], [], [], []];
+  vm.runInContext('legacyViews.clear()', context);
+  const empty = vm.runInContext('legacyPanel(currentAccount)', context);
+  const suggest = empty.children.flatMap(node => node.children).find(node => node.textContent === 'Sugerir pelas casas acesas');
+  assert.equal(suggest.hidden, false);
+  await suggest.onclick();
+  assert.deepEqual(accounts[1].legacyPriorities, [
+    ['dano'], ['xp'], ['slot', 'valioso', 'sorte', 'bag_dupla', 'rally_dura'], ['andar']
+  ]);
+  assert.equal(suggest.hidden, true);
 });

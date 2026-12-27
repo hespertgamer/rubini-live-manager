@@ -1,5 +1,6 @@
 import { evaluatePage } from './chrome.js';
 import { bestiaryExpression } from './bestiary-bridge.js';
+import { huntMode } from './accounts.js';
 import { createBestiaryProgress, applyBestiaryEvents, planBestiary, bestiaryReport, validSampleRuns, SAMPLE_RUNS } from './bestiary.js';
 
 export class BestiaryMonitor {
@@ -13,13 +14,13 @@ export class BestiaryMonitor {
   async tick(id, page, account, state) {
     if (this.busy.has(id)) return;
     let work = this.work.get(id);
-    if (!account.bestiaryEnabled && !work) return;
+    if (huntMode(account) !== 'bestiary' && !work) return;
     this.busy.add(id);
     try {
-      if (!account.bestiaryEnabled) {
+      if (huntMode(account) !== 'bestiary') {
         if (work?.page) await this.evaluate(work.page, bestiaryExpression('stop')).catch(() => {});
         this.work.delete(id);
-        state.bestiary = { status: 'Bestiário desativado.' };
+        delete state.bestiary;
         return;
       }
       if (!work) { work = {}; this.work.set(id, work); }
@@ -43,15 +44,24 @@ export class BestiaryMonitor {
           ? account.bestiaryProgress : work.history[episode];
         return saved?.samples ? { ...saved, active: null, bossAuthorized: false } : createBestiaryProgress(episode);
       };
-      if (!work.progress) work.progress = restore(currentEpisode);
-      if (work.progress.episode !== currentEpisode) {
+      if (!work.progress) {
+        const saved = account.bestiaryProgress;
+        work.progress = restore(saved?.leveling && saved.episode === currentEpisode + 1
+          ? saved.episode : currentEpisode);
+      }
+      const training = work.progress.leveling && currentEpisode === work.progress.episode - 1;
+      if (work.progress.episode !== currentEpisode && !training) {
         work.history[work.progress.episode] = { ...work.progress, active: null, bossAuthorized: false };
         work.progress = restore(currentEpisode);
         reconciled = true;
         work.dirty = true;
       }
       const progress = work.progress;
-      if (work.session !== snapshot.session) { progress.active = null; work.session = snapshot.session; }
+      if (work.session !== snapshot.session) {
+        progress.active = null;
+        delete progress.deaths;
+        work.session = snapshot.session;
+      }
       if (snapshot.auto) {
         progress.active = null;
         const locked = await this.evaluate(page, bestiaryExpression('control'), { awaitPromise: true });
@@ -61,11 +71,13 @@ export class BestiaryMonitor {
         return;
       }
       const before = JSON.stringify({ ...progress, active: null });
-      for (const runs of Object.values(progress.samples)) if (runs.length > limit) runs.length = limit;
-      applyBestiaryEvents(progress, snapshot.events || [], per, limit);
+      for (const runs of Object.values(progress.samples)) {
+        if (runs.length > limit) runs.splice(0, runs.length - limit);
+      }
+      delete progress.explorePhase;
+      if (!training) applyBestiaryEvents(progress, snapshot.events || [], per, limit);
       const plan = planBestiary(progress, snapshot, limit);
-      if (plan.explore) progress.explorePhase = plan.phase;
-      state.bestiary = { status: plan.status, episode: progress.episode,
+      state.bestiary = { status: plan.status, episode: progress.episode, perEpisode: per,
         measured: Object.values(progress.samples).reduce((sum, runs) => sum + runs.length, 0),
         report: bestiaryReport(progress), decision: plan.decision };
       if (plan.action === 'next') {
@@ -74,23 +86,23 @@ export class BestiaryMonitor {
         }), { awaitPromise: true, timeout: 15000 });
         if (result?.stale) return;
         if (!result?.ok) throw new Error(result?.reason || 'Não foi possível avançar.');
-        await this.onAction(id, 'bestiary_phase', 'ok', { phase: (plan.episode - 1) * per + 1 });
+        await this.onAction(id, 'bestiary_phase', 'ok', { phase: (plan.episode - 1) * per + 1, perEpisode: per });
         work.history[progress.episode] = { ...progress, active: null };
         work.progress = restore(plan.episode);
       } else if (plan.action === 'go') {
         const needsStart = snapshot.current !== plan.phase || progress.active?.phase !== plan.phase;
         if (needsStart) {
           const current = this.store.get(id);
-          if (!current.bestiaryEnabled) return;
+          if (huntMode(current) !== 'bestiary') return;
           progress.bossAuthorized = !!plan.boss;
           const result = await this.evaluate(page, bestiaryExpression('control', {
-            phase: plan.phase, episode: progress.episode, from: snapshot.current,
+            phase: plan.phase, episode: Math.ceil(plan.phase / per), from: snapshot.current,
             trackOnly: snapshot.current === plan.phase
           }), { awaitPromise: true, timeout: 15000 });
           if (result?.stale) { progress.active = null; return; }
           if (!result?.ok) throw new Error(result?.reason || 'Troca de fase recusada.');
           if (snapshot.current !== plan.phase)
-            await this.onAction(id, 'bestiary_phase', 'ok', { phase: plan.phase });
+            await this.onAction(id, 'bestiary_phase', 'ok', { phase: plan.phase, perEpisode: per });
           progress.active = null;
         }
       }

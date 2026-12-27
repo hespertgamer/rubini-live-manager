@@ -133,6 +133,15 @@ test('ponte observa eventos, bloqueia avanço e recusa boss incompleto', async (
   assert.equal((await run('control')).ok, true);
   assert.equal(commands[0].tipo, 'avancar_sozinho');
   assert.equal((await run('control', { phase: 10, episode: 1 })).ok, false);
+  game.v.ritmo = { xp: 750 };
+  assert.equal((await run('read')).xpPerMinute, null);
+  game.v.fase.atual = 1;
+  game.e.fase.quedas_seguidas = 2;
+  for (const fn of listeners) fn({ tipo: 'caiu', fase: 1 }, false, game);
+  const view = await run('read');
+  assert.equal(view.xpPerMinute, 750);
+  assert.equal(view.deaths, 2);
+  assert.equal(view.events[0].type, 'death');
   for (const fn of listeners) fn({ tipo: 'monstro_morreu', especie: 'slime', monstro: 'comum' }, false, game);
   assert.equal((await run('read')).events[0].species, 'slime');
   await run('stop');
@@ -196,7 +205,73 @@ test('não usa passagem parcial e limita a média ao valor escolhido', () => {
     { type: 'kill', phase: 3, species: 'wolf' }, { type: 'win', phase: 3, at: 3000 },
     { type: 'win', phase: 3, at: 5000 }
   ], 10, 1);
-  assert.deepEqual(p.samples[3], [{ kills: { wolf: 1 }, seconds: 2 }]);
+  assert.deepEqual(p.samples[3], [{ kills: {}, seconds: 2 }]);
+});
+
+test('duas mortes na mesma fase priorizam o clear com mais abates úteis por segundo', () => {
+  const p = createBestiaryProgress(1);
+  p.samples[1] = [{ kills: { slime: 4 }, seconds: 10 }];
+  p.samples[2] = [{ kills: { wolf: 3 }, seconds: 2 }];
+  const view = snapshot({ current: 3 });
+  applyBestiaryEvents(p, [
+    { type: 'death', phase: 2 }, { type: 'switch', phase: 3 }, { type: 'death', phase: 3 }
+  ], 10);
+  assert.equal(planBestiary(p, view).phase, 3);
+  applyBestiaryEvents(p, [{ type: 'win', phase: 3, at: 1000 }, { type: 'death', phase: 3 }], 10);
+  assert.equal(planBestiary(p, view).phase, 3);
+  applyBestiaryEvents(p, [{ type: 'death', phase: 3 }], 10);
+  assert.equal(planBestiary(p, view).phase, 2);
+  view.current = 2;
+  view.deaths = 0;
+  assert.equal(planBestiary(p, view).phase, 2);
+});
+
+test('um clear parcial conta para escolher a fase sem entrar na média', () => {
+  const p = createBestiaryProgress(1);
+  applyBestiaryEvents(p, [
+    { type: 'start', phase: 1, partial: true, at: 0 }, { type: 'win', phase: 1, at: 1000 }
+  ], 10);
+  assert.deepEqual(p.samples, {});
+  assert.equal(planBestiary(p, snapshot({ current: 2, deaths: 2 })).phase, 1);
+});
+
+test('compara XP/min sem clears e retoma o episódio após duas horas, mesmo após reiniciar', async () => {
+  const account = { bestiaryEnabled: true };
+  const store = { get: () => account, save: async () => {} };
+  const view = snapshot({ ok: true, current: 4, maximum: 4, perEpisode: 3, deaths: 2,
+    bestiary: [{ regiao: 1, aberta: true, monstros: [{ id: 'a', proxima_marca: null }] },
+      { regiao: 2, aberta: true, monstros: [{ id: 'b', proxima_marca: 10, falta: 5 }] }] });
+  const visits = [];
+  const evaluate = async (_page, expression) => {
+    if (expression.endsWith('("read",{})')) return { ...view };
+    const request = JSON.parse(expression.match(/\("control",(.*)\)$/)[1]);
+    assert.equal(request.episode, Math.ceil(request.phase / 3));
+    if (request.trackOnly) return { ok: true };
+    visits.push(request.phase);
+    view.current = request.phase;
+    view.deaths = 0;
+    view.xpPerMinute = [0, 50, 90, 60][view.current];
+    return { ok: true };
+  };
+  let monitor = new BestiaryMonitor(store, evaluate);
+  const tick = () => monitor.tick('a', 'page', account, {});
+  await tick();
+  monitor = new BestiaryMonitor(store, evaluate);
+  for (let i = 0; i < 4; i++) await tick();
+  assert.deepEqual(visits, [1, 2, 3, 2]);
+  const saved = account.bestiaryProgress;
+  assert.equal(saved.episode, 2);
+  assert.deepEqual(saved.leveling.rates, { 1: 50, 2: 90, 3: 60 });
+  const deadline = saved.leveling.retryAt;
+  assert.ok(deadline > Date.now() + 7190000);
+  assert.equal(planBestiary(saved, view, 2, deadline - 1).phase, 2);
+  assert.equal(planBestiary(saved, view, 2, deadline).phase, 4);
+  saved.leveling.retryAt = Date.now() - 1;
+  monitor = new BestiaryMonitor(store, evaluate);
+  await tick();
+  await tick();
+  assert.deepEqual(visits, [1, 2, 3, 2, 4]);
+  assert.equal(account.bestiaryProgress.leveling, undefined);
 });
 
 test('reconcilia o episódio atual com o progresso salvo sem trocar a fase', async () => {

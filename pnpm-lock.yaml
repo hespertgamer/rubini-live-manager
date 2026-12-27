@@ -11,6 +11,9 @@ importers:
       electron-updater:
         specifier: ^6.8.11
         version: 6.8.11
+      highs:
+        specifier: ^1.16.1
+        version: 1.16.1
     devDependencies:
       '@resvg/resvg-js':
         specifier: ^2.6.2
@@ -23,6 +26,10 @@ importers:
         version: 26.18.0(electron-builder-squirrel-windows@26.18.0)
 
 packages:
+
+  highs@1.16.1:
+    resolution: {integrity: sha512-MNe2whLyIZ2RQNKmnnZ+8tpBRTudP3oYExR5cGMkeSzYlwqrmeRWCNaPEaT7JalnUGHpnu+I17EJRP6BvqJgpw==}
+    engines: {node: '>=18'}
 
   '@electron-internal/extract-zip@1.0.11':
     resolution: {integrity: sha512-CJnEAEpghOV29cBCQCLUptZOwW4ttzFuSvGsRHwSbbSb03C/mo5crmt8Q3dpS1AC2L/KtYS3I1R+DSAHaUzZjA==}
@@ -1137,6 +1144,8 @@ packages:
     engines: {node: '>=10'}
 
 snapshots:
+
+  highs@1.16.1: {}
 
   '@electron-internal/extract-zip@1.0.11': {}
 

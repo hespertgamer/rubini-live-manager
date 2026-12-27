@@ -1,11 +1,55 @@
+import { furyFrame } from './fury-action.js';
+import { findFuryButton } from './fury.js';
+import { readLegacy } from './legacy.js';
+
+// Use the same per-minute rates as the game stats, with the current party and bonuses.
+export function bestHunts(game, motor) {
+  const { N, e, v } = game || {};
+  const current = v?.fase?.atual;
+  const maximum = e?.fase?.maxima;
+  const perEpisode = N?.fases?.por_regiao;
+  const frenzy = e?.frenesi / N?.frenesi?.maximo;
+  const stats = v?.ritmo;
+  if (!motor?.ritmoDaFase || !v?.time || current !== e?.fase?.atual || !Number.isSafeInteger(perEpisode) || perEpisode < 1 ||
+      !Number.isSafeInteger(maximum) || !Number.isSafeInteger(current) || current < 1 || current > maximum ||
+      !Number.isFinite(e.frenesi) || !Number.isFinite(frenzy) || !stats) return null;
+
+  const metrics = [
+    ['exp', 'xp', 1 + stats.bonus_de_xp],
+    ['gold', 'moedas', 1 + stats.bonus_de_moedas],
+    ['bag', 'bags', 1]
+  ];
+  const hunts = { current };
+  for (const [mode, field, multiplier] of metrics) {
+    const rate = stats[field];
+    if (Number.isFinite(rate) && Number.isFinite(multiplier))
+      hunts[mode] = { phase: current, rate, currentRate: rate };
+  }
+  for (let phase = 1; phase <= maximum; phase++) {
+    if (phase === current) continue;
+    const raw = motor.ritmoDaFase(N, v.time, phase, frenzy);
+    for (const [mode, field, multiplier] of metrics) {
+      const best = hunts[mode];
+      if (!best) continue;
+      const rate = raw[field] * multiplier;
+      if (!Number.isFinite(rate)) delete hunts[mode];
+      else if (rate > best.rate) {
+        best.phase = phase;
+        best.rate = rate;
+      }
+    }
+  }
+  return hunts;
+}
+
 // Read-only snapshot of the public account label and heroes deployed in the game.
-export function readGameIdentity() {
+export function readGameIdentity(frame) {
   if (location.origin !== 'https://rubini.live' || !/^\/jogos\/?$/.test(location.pathname))
     return { connected: false, nickname: null, characters: [] };
   const session = window.SITE?.estadoDaSessao?.();
   const nickname = session?.logado && typeof session.nick === 'string' ? session.nick.trim() : '';
   if (!nickname) return { connected: false, nickname: null, characters: [] };
-  const frame = [...document.querySelectorAll('iframe')].find((item) => {
+  frame ??= [...document.querySelectorAll('iframe')].find((item) => {
     try { const url = new URL(item.src, location.href); return url.origin === location.origin && url.pathname === '/jogo/jogo.html'; }
     catch { return false; }
   });
@@ -23,18 +67,40 @@ export function readGameIdentity() {
   const tierCatalog = Array.isArray(slots) ? Object.keys(game?.e?.herois || {})
     .filter(hero => game.e.herois[hero]?.usada === true)
     .map(hero => ({ hero, slots: slots.map((slot, index) => ({ index, name: slot.nome })) })) : [];
-  return { connected: true, nickname, characters, tierCatalog };
+  const identity = { connected: true, nickname, characters, tierCatalog };
+  const legacy = readLegacy(game);
+  if (legacy) identity.legacy = legacy;
+  const shop = game?.v?.bencaos;
+  const owl = shop?.lista?.find(item => item.id === 'xp');
+  if (owl) identity.owl = { available: shop.aberta && owl.pode === true, seconds: owl.resta_s,
+    price: owl.preco, reason: owl.motivo };
+  if (Number.isSafeInteger(game?.N?.fases?.por_regiao)) identity.perEpisode = game.N.fases.por_regiao;
+  try {
+    const hunts = bestHunts(game, frame?.contentWindow?.MotorRubiniIdle);
+    if (hunts) identity.hunts = hunts;
+  } catch { /* An unavailable estimate must not interrupt account monitoring. */ }
+  return identity;
 }
 
-export const identityExpression = `(${readGameIdentity.toString()})()`;
+export const identityExpression = `(() => {
+  const bestHunts = ${bestHunts.toString()};
+  const readLegacy = ${readLegacy.toString()};
+  return (${readGameIdentity.toString()})();
+})()`;
 
-export function mapGameScreen(findFuryButton) {
-  const frame = [...document.querySelectorAll('iframe')].find(item => {
-    try { const url = new URL(item.src, location.href); return url.origin === location.origin && url.pathname === '/jogo/jogo.html'; }
-    catch { return false; }
-  });
+export function mapGameScreen(findFuryButton, frame) {
+  frame ??= furyFrame();
   let game;
   try { game = frame?.contentWindow?.RI?.jogo; } catch { /* Unavailable frame. */ }
   return { session: !!window.SITE?.estadoDaSessao?.()?.logado, frame: !!frame?.contentDocument,
     game: !!game, roster: Array.isArray(game?.e?.elenco), fury: !!findFuryButton() };
 }
+
+export const gameTelemetryExpression = `(() => {
+  const bestHunts = ${bestHunts.toString()};
+  const readLegacy = ${readLegacy.toString()};
+  const frame = (${furyFrame.toString()})();
+  const identity = (${readGameIdentity.toString()})(frame);
+  const mapping = (${mapGameScreen.toString()})(${findFuryButton.toString()}, frame);
+  return { identity, mapping };
+})()`;

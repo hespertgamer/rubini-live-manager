@@ -6,6 +6,7 @@
   <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; object-src 'none'; base-uri 'none'">
   <title>Rubini Live Manager</title>
   <link rel="stylesheet" href="./style.css">
+  <script src="./legacy.js" defer></script>
   <script src="./app.js" defer></script>
 </head>
 <body>
@@ -44,10 +45,12 @@
     <p class="foot">As automações funcionam enquanto o manager estiver aberto.</p>
   </main>
   <dialog id="dialog"><form method="dialog"><h2 id="dialog-title"></h2><input id="dialog-input" maxlength="80"><div class="row"><button value="cancel" class="secondary">Cancelar</button><button value="confirm">Confirmar</button></div></form></dialog>
+  <dialog id="inventory-dialog" aria-labelledby="inventory-title"></dialog>
+  <dialog id="legacy-apply" aria-labelledby="legacy-apply-title"></dialog>
   <dialog id="history-dialog" aria-labelledby="history-title">
     <header class="card-head"><h2 id="history-title">Histórico</h2><button id="history-close" class="secondary" type="button">Fechar</button></header>
     <div class="row"><label>Mostrar <select id="history-filter"><option value="all">Tudo</option><option value="clear">Clears</option><option value="action">Ações do manager</option></select></label>
-      <label>Fase <select id="history-phase" disabled><option value="">Todas</option></select></label></div>
+      <label>Episódio e fase <select id="history-phase" disabled><option value="">Todas</option></select></label></div>
     <p id="history-summary"></p>
     <div id="history-entries" role="log"></div>
     <div class="row"><button id="history-prev" class="secondary" type="button">Anterior</button><span id="history-page"></span><button id="history-next" class="secondary" type="button">Próxima</button></div>
