@@ -50,6 +50,7 @@ if (!app.requestSingleInstanceLock()) {
         if ((body.tierEnabled === true || 'tierSelections' in body) && monitor.bagBusy.has(id))
           throw new Error('Inventário em operação. Aguarde para alterar a seleção de tier.');
         await store.update(id, body);
+        if ('furyEnabled' in body || 'furyMode' in body) await monitor.syncFury(id);
         await monitor.logAction(id, 'settings', 'ok', { fields: Object.keys(body).filter(k =>
           ['furyEnabled', 'furyMode', 'inventoryMode', 'bagThreshold', 'bestiaryEnabled', 'bestiarySamples', 'eventsEnabled', 'streamChestEnabled',
             'tierEnabled', 'tierSelections', 'recoveryEnabled', 'resetTierAttempts'].includes(k)) });

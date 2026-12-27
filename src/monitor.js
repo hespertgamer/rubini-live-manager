@@ -1,6 +1,6 @@
 import { findProfilePages, inspectProfileTargets, hasDebugProfile, evaluatePage, openProfile, openLoginProfile, isProfileRunning, discoverChromeProfiles } from './chrome.js';
 import { findFuryButton } from './fury.js';
-import { furyActionExpression } from './fury-action.js';
+import { furyWatcherExpression } from './fury-action.js';
 import { identityExpression, mapGameScreen } from './telemetry.js';
 import { bagExpression, nextBagStep, DEFAULT_BAG_THRESHOLD } from './bags.js';
 import { RecoveryMonitor } from './recovery.js';
@@ -19,7 +19,6 @@ export class FuryMonitor {
     this.historyBusy = new Set();
     this.states = new Map();
     this.busy = new Set();
-    this.furyNextAttempt = new Map();
     this.bagBusy = new Set();
     this.bagCycles = new Map();
     this.recovery = new RecoveryMonitor({ onAttempt: (id, method, status) =>
@@ -48,11 +47,11 @@ export class FuryMonitor {
       }
       if (this.discovering) await this.discovering;
       await this.store.update(id, { furyEnabled: false, bestiaryEnabled: false });
+      await this.syncFury(id);
       await this.bestiary.tick(id, null, this.store.get(id), this.state(id));
       await this.store.remove(id);
       this.states.delete(id);
       this.eventPages.delete(id);
-      this.furyNextAttempt.delete(id);
       this.bagCycles.delete(id);
       this.recovery.clear(id);
       return { ok: true };
@@ -234,20 +233,33 @@ export class FuryMonitor {
       state.bags = { status: cycle.error, halted: true };
     }
   }
-  async runFury(id, page, account, state) {
-    if (!account.furyEnabled) { state.status = 'Fury pausado'; return; }
-    if (Date.now() < (this.furyNextAttempt.get(id) || 0)) return;
+  async syncFury(id) {
+    const page = this.eventPages.get(id);
+    if (!page) return;
+    const account = this.store.get(id);
+    const state = this.state(id);
+    const settings = { enabled: account.furyEnabled && !this.removing.has(id),
+      mode: account.furyMode || 'all', nickname: state.identity?.nickname?.toLowerCase() };
     try {
-      this.furyNextAttempt.set(id, Date.now() + 20000);
-      const result = await evaluatePage(page, furyActionExpression(account.furyMode || 'all'), { awaitPromise: true, timeout: 25000 });
-      this.furyNextAttempt.set(id, Date.now() + 3000);
-      if (!result?.ok) { state.status = result?.reason === 'Fury em recarga.' ? 'Aguardando recarga Fury' : result?.reason || 'Fury recusada'; return; }
-      state.clicks++; state.lastClick = new Date().toISOString(); state.status = 'Fury acionado';
-      await this.logAction(id, 'fury');
+      const result = await evaluatePage(page, furyWatcherExpression(settings));
+      state.status = result.status;
+      for (const action of result.results) {
+        if (action.ok) {
+          state.clicks++;
+          state.lastClick = action.at;
+          await this.logAction(id, 'fury');
+        } else {
+          await this.logAction(id, 'fury', 'incerto', { reason: action.reason });
+        }
+      }
     } catch (error) {
       state.status = 'Fury · ' + error.message;
-      await this.logAction(id, 'fury', 'incerto');
     }
+  }
+  stopFury(id) {
+    const page = this.eventPages.get(id);
+    if (page) void evaluatePage(page, furyWatcherExpression({ enabled: false })).catch(() => {});
+    this.eventPages.delete(id);
   }
   async runStreamChest(id) {
     if (this.removing.has(id)) return;
@@ -343,7 +355,7 @@ export class FuryMonitor {
         page = candidate; identity = result; break;
       }
       if (!page) {
-        this.eventPages.delete(id);
+        this.stopFury(id);
         state.recovery = account.recoveryEnabled !== false
           ? await this.recovery.check(id, this.profile(id)) : null;
         if (account.recoveryEnabled === false) this.recovery.clear(id);
@@ -356,16 +368,17 @@ export class FuryMonitor {
         return;
       }
       if (!account.gameNickname) await this.store.importSession(this.profile(id), identity.nickname);
-      const mapping = await evaluatePage(page, `(${mapGameScreen})((${findFuryButton}))`);
       state.identity = identity;
+      if (this.eventPages.get(id) !== page) this.stopFury(id);
+      this.eventPages.set(id, page);
+      await this.syncFury(id);
+      const mapping = await evaluatePage(page, `(${mapGameScreen})((${findFuryButton}))`);
       state.mapping = mapping;
       if (mapping?.game) { this.recovery.clear(id); state.recovery = null; }
       else if (account.recoveryEnabled !== false) state.recovery = await this.recovery.check(id, this.profile(id));
       else { this.recovery.clear(id); state.recovery = null; }
       if (!identity?.connected) { state.status = 'Aguardando login'; return; }
-      this.eventPages.set(id, page);
       void this.collectClears(id, page, identity.nickname);
-      await this.runFury(id, page, this.store.get(id), state);
       void this.bestiary.tick(id, page, this.store.get(id), state);
       if (!this.bagBusy.has(id)) {
         this.bagBusy.add(id);
@@ -375,7 +388,7 @@ export class FuryMonitor {
         })().catch(error => { state.tier = { status: error.message }; })
           .finally(() => this.bagBusy.delete(id));
       }
-    } catch (error) { this.eventPages.delete(id); state.identity = null; state.mapping = null; state.status = error.message; }
+    } catch (error) { this.stopFury(id); state.identity = null; state.mapping = null; state.status = error.message; }
     finally { this.busy.delete(id); }
   }
   start() {
@@ -391,6 +404,11 @@ export class FuryMonitor {
     void this.discover();
     this.discoveryTimer = setInterval(() => void this.discover(), 20000);
   }
-  stop() { clearInterval(this.timer); clearInterval(this.discoveryTimer); clearInterval(this.eventTimer); }
+  stop() {
+    clearInterval(this.timer);
+    clearInterval(this.discoveryTimer);
+    clearInterval(this.eventTimer);
+    for (const id of this.eventPages.keys()) this.stopFury(id);
+  }
 }
 
