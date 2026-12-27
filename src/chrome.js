@@ -12,16 +12,25 @@ export function isGamePage(url) {
   } catch { return false; }
 }
 
-export async function findChrome() {
-  const candidates = [process.env.CHROME_PATH,
-    path.join(process.env.PROGRAMFILES || 'C:\\Program Files', 'Google', 'Chrome', 'Application', 'chrome.exe'),
-    path.join(process.env['PROGRAMFILES(X86)'] || 'C:\\Program Files (x86)', 'Google', 'Chrome', 'Application', 'chrome.exe'),
-    process.env.LOCALAPPDATA && path.join(process.env.LOCALAPPDATA, 'Google', 'Chrome', 'Application', 'chrome.exe')];
+const browsers = {
+  chrome: { name: 'Chrome', folder: 'Google/Chrome', exe: 'chrome.exe', env: 'CHROME_PATH' },
+  edge: { name: 'Edge', folder: 'Microsoft/Edge', exe: 'msedge.exe', env: 'EDGE_PATH' }
+};
+function browserConfig(browser) {
+  if (!Object.hasOwn(browsers, browser)) throw new Error('Navegador inválido.');
+  return browsers[browser];
+}
+export async function findBrowser(browser = 'chrome') {
+  const { name, folder, exe, env } = browserConfig(browser);
+  const roots = [process.env.PROGRAMFILES || 'C:\\Program Files',
+    process.env['PROGRAMFILES(X86)'] || 'C:\\Program Files (x86)', process.env.LOCALAPPDATA];
+  const candidates = [process.env[env], ...roots.filter(Boolean).map(root => path.join(root, folder, 'Application', exe))];
   for (const candidate of candidates.filter(Boolean)) {
     try { await access(candidate); return candidate; } catch { /* next installation */ }
   }
-  throw new Error('Chrome não encontrado. Configure CHROME_PATH com o caminho de chrome.exe.');
+  throw new Error(`${name} não encontrado. Configure ${env} com o caminho de ${exe}.`);
 }
+export const findChrome = () => findBrowser('chrome');
 
 async function getJson(port, route) {
   const response = await fetch(`http://127.0.0.1:${port}${route}`, { signal: AbortSignal.timeout(1500) });
@@ -29,7 +38,7 @@ async function getJson(port, route) {
   return response.json();
 }
 
-// Read only the top-level Chrome processes. Command lines are never logged.
+// Read only the top-level browser processes. Command lines are never logged.
 export function parseChromeProcess(commandLine) {
   if (typeof commandLine !== 'string' || /(?:^|\s)"?--type=/.test(commandLine)) return null;
   const profile = /(?:^|\s)(?:"--user-data-dir=([^"]+)"|--user-data-dir(?:=|\s+)(?:"([^"]+)"|([^\s"]+)))(?=\s|$)/i.exec(commandLine);
@@ -37,31 +46,31 @@ export function parseChromeProcess(commandLine) {
   if (!profile) return null;
   return { profile: profile[1] || profile[2] || profile[3], port: port ? Number(port[1]) : null };
 }
-let snapshot, snapshotAt = 0;
-async function chromeProcesses() {
+const snapshots = new Map();
+async function browserProcesses(browser) {
   if (process.platform !== 'win32') return [];
-  if (!snapshot || Date.now() - snapshotAt > 5000) {
-    snapshotAt = Date.now();
-    snapshot = execFileAsync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command',
-      "[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false); Get-CimInstance Win32_Process -Filter \"Name = 'chrome.exe'\" -ErrorAction Stop | Where-Object { $_.CommandLine -and $_.CommandLine -notmatch '--type=' } | ForEach-Object { $_.CommandLine }"],
+  const { exe } = browserConfig(browser);
+  const cached = snapshots.get(browser);
+  if (cached && Date.now() - cached.at <= 5000) return cached.result;
+  const result = execFileAsync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command',
+      `[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false); Get-CimInstance Win32_Process -Filter "Name = '${exe}'" -ErrorAction Stop | Where-Object { $_.CommandLine -and $_.CommandLine -notmatch '--type=' } | ForEach-Object { $_.CommandLine }`],
       { windowsHide: true, timeout: 10000, maxBuffer: 1024 * 1024 })
       .then(({ stdout }) => stdout.split(/\r?\n/).filter(Boolean).filter(line => !/(?:^|\s)"?--type=/i.test(line))
         .map(line => ({ parsed: parseChromeProcess(line) })))
       .catch(() => null);
-  }
-  return snapshot;
+  snapshots.set(browser, { at: Date.now(), result });
+  return result;
 }
 function sameProfile(a, b) { return path.resolve(a).toLowerCase() === path.resolve(b).toLowerCase(); }
-export async function isProfileRunning(profile) {
-  const processes = await chromeProcesses();
+export async function isProfileRunning(profile, browser = 'chrome') {
+  const processes = await browserProcesses(browser);
   return processes ? processes.some(p => p.parsed && sameProfile(p.parsed.profile, profile)) : null;
 }
 
 export function profileKey(profile) { return path.resolve(profile).toLowerCase(); }
 
-// Only inspect explicit Chrome profiles with a DevTools endpoint.
-export async function discoverChromeProfiles({ processes = chromeProcesses, readPort = activePort } = {}) {
-  const entries = await processes();
+export async function discoverBrowserProfiles(browser, { processes = browserProcesses, readPort = activePort } = {}) {
+  const entries = await processes(browser);
   if (!entries) return { profiles: [], unavailable: true };
   const profiles = new Map();
   for (const { parsed } of entries) {
@@ -70,6 +79,7 @@ export async function discoverChromeProfiles({ processes = chromeProcesses, read
   }
   return { profiles: [...profiles.values()], unavailable: false };
 }
+export const discoverChromeProfiles = dependencies => discoverBrowserProfiles('chrome', dependencies);
 
 async function activePort(profile) {
   try {
@@ -80,13 +90,14 @@ async function activePort(profile) {
   } catch { /* No active port file. */ }
   return null;
 }
-async function debugEndpoint(profile) {
+async function debugEndpoint(profile, browser = 'chrome') {
   const active = await activePort(profile);
   async function verify(port, expectedPath) {
     if (!port || port > 65535) return null;
     try {
       const version = await getJson(port, '/json/version');
-      if (!/^Chrome\//.test(version.Browser)) return null;
+      const expected = browser === 'edge' ? /^(?:Edg|Microsoft Edge)\// : /^Chrome\//;
+      if (!expected.test(version.Browser)) return null;
       const url = new URL(version.webSocketDebuggerUrl);
       if (url.protocol !== 'ws:' || !['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname) ||
           Number(url.port) !== port || !url.pathname.startsWith('/devtools/browser/') ||
@@ -99,12 +110,12 @@ async function debugEndpoint(profile) {
     if (endpoint) return endpoint;
   }
   // Fixed ports are accepted only when associated with this profile's process.
-  const processes = await chromeProcesses();
-  const browser = processes?.find(p => p.parsed && sameProfile(p.parsed.profile, profile) && p.parsed.port > 0)?.parsed;
-  return browser ? verify(browser.port) : null;
+  const processes = await browserProcesses(browser);
+  const match = processes?.find(p => p.parsed && sameProfile(p.parsed.profile, profile) && p.parsed.port > 0)?.parsed;
+  return match ? verify(match.port) : null;
 }
-export async function inspectProfileTargets(profile) {
-  const endpoint = await debugEndpoint(profile);
+export async function inspectProfileTargets(profile, browser = 'chrome') {
+  const endpoint = await debugEndpoint(profile, browser);
   if (!endpoint) return { pages: [], recoveryPages: [], connected: false };
   try {
     const targets = await getJson(endpoint.port, '/json/list');
@@ -125,8 +136,8 @@ export async function inspectProfileTargets(profile) {
     return { pages, recoveryPages, connected: true };
   } catch { return { pages: [], recoveryPages: [], connected: true }; }
 }
-export async function findProfilePages(profile) { return (await inspectProfileTargets(profile)).pages; }
-export async function findProfilePage(profile) { return (await findProfilePages(profile))[0] ?? null; }
+export async function findProfilePages(profile, browser) { return (await inspectProfileTargets(profile, browser)).pages; }
+export async function findProfilePage(profile, browser) { return (await findProfilePages(profile, browser))[0] ?? null; }
 
 // Commands are sent only to a validated, loopback DevTools page socket.
 export function pageCommand(socketUrl, method, params = {}) {
@@ -155,25 +166,26 @@ export function pageCommand(socketUrl, method, params = {}) {
   });
 }
 
-async function launch(profile) {
+async function launch(profile, debug, browser) {
   await mkdir(profile, { recursive: true });
-  const executable = await findChrome();
+  const executable = await findBrowser(browser);
   const args = [`--user-data-dir=${profile}`, '--no-first-run', '--no-default-browser-check'];
-  args.push('--remote-debugging-port=0', '--remote-debugging-address=127.0.0.1');
+  if (debug) args.push('--remote-debugging-port=0', '--remote-debugging-address=127.0.0.1');
   args.push('--restore-last-session', GAME_URL);
   await new Promise((resolve, reject) => {
     const child = spawn(executable, args, { detached: true, stdio: 'ignore' });
     child.once('error', reject);
-    child.once('spawn', () => { snapshot = null; child.unref(); resolve(); });
+    child.once('spawn', () => { snapshots.delete(browser); child.unref(); resolve(); });
   });
 }
-// Close only the manager's Chrome profile through the normal window-close flow.
-async function closeChromeProfile(profile) {
+// Close only the selected managed profile through the normal window-close flow.
+async function closeBrowserProfile(profile, browser) {
   if (process.platform !== 'win32') throw new Error('Reabertura disponível apenas no Windows.');
+  const { exe, name } = browserConfig(browser);
   const script = `
 $ErrorActionPreference = 'Stop'
 $expected = [IO.Path]::GetFullPath($env:RUBINI_CLOSE_PROFILE).TrimEnd('\\')
-$matches = @(Get-CimInstance Win32_Process -Filter "Name = 'chrome.exe'" | Where-Object {
+$matches = @(Get-CimInstance Win32_Process -Filter "Name = '${exe}'" | Where-Object {
   $line = $_.CommandLine
   if (!$line -or $line -match '(?:^|\\s)"?--type=') { return $false }
   $m = [regex]::Match($line, '(?:^|\\s)(?:"--user-data-dir=([^"]+)"|--user-data-dir(?:=|\\s+)(?:"([^"]+)"|([^\\s"]+)))(?=\\s|$)')
@@ -181,42 +193,59 @@ $matches = @(Get-CimInstance Win32_Process -Filter "Name = 'chrome.exe'" | Where
   $dir = $m.Groups[1].Value + $m.Groups[2].Value + $m.Groups[3].Value
   [string]::Equals([IO.Path]::GetFullPath($dir).TrimEnd('\\'), $expected, [StringComparison]::OrdinalIgnoreCase)
 })
-if ($matches.Count -ne 1) { throw 'Perfil Chrome não identificado de forma única.' }
+if ($matches.Count -ne 1) { throw 'Perfil não identificado de forma única.' }
 $process = Get-Process -Id $matches[0].ProcessId -ErrorAction Stop
-if (!$process.CloseMainWindow()) { throw 'Chrome não aceitou o fechamento normal.' }
-if (!$process.WaitForExit(20000)) { throw 'Chrome ainda está aberto. Feche a janela normalmente e tente novamente.' }
+if (!$process.CloseMainWindow()) { throw 'Fechamento recusado.' }
+if (!$process.WaitForExit(20000)) { throw 'O perfil ainda está aberto.' }
 `;
   try {
     await execFileAsync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script], {
       windowsHide: true, timeout: 25000, env: { ...process.env, RUBINI_CLOSE_PROFILE: path.resolve(profile) }
     });
-  } catch { throw new Error('Não foi possível fechar este perfil Chrome normalmente. Feche a janela e tente novamente.'); }
-  snapshot = null;
+  } catch { throw new Error(`Não foi possível fechar este perfil do ${name}. Feche a janela e tente novamente.`); }
+  snapshots.delete(browser);
 }
-async function waitForDebugEndpoint(profile) {
+async function waitForDebugEndpoint(profile, browser) {
   const deadline = Date.now() + 15000;
   do {
-    const endpoint = await debugEndpoint(profile);
+    const endpoint = await debugEndpoint(profile, browser);
     if (endpoint) return endpoint;
     await new Promise(resolve => setTimeout(resolve, 700));
   } while (Date.now() < deadline);
   return null;
 }
 
-// Chrome forwards launch arguments to an existing profile. A forwarded launch
+export async function openLoginProfile(profile, restart = false, dependencies = {}) {
+  const browser = dependencies.browser || 'chrome';
+  const endpointFor = dependencies.endpoint || debugEndpoint;
+  const running = dependencies.running || isProfileRunning;
+  const close = dependencies.close || closeBrowserProfile;
+  const start = dependencies.start || launch;
+  if (await endpointFor(profile, browser)) {
+    if (!restart) return { requiresRestart: true };
+    await close(profile, browser);
+  } else if (await running(profile, browser) === null) {
+    throw new Error('Não foi possível verificar o perfil. Feche as janelas dessa conta e tente novamente.');
+  }
+  await start(profile, false, browser);
+  return { ok: true };
+}
+
+// Browsers forward launch arguments to an existing profile. A forwarded launch
 // cannot enable DevTools, so verify the endpoint before reporting success.
 export async function openProfile(profile, restart = false, dependencies = {}) {
+  const browser = dependencies.browser || 'chrome';
   const endpointFor = dependencies.endpoint || debugEndpoint;
   const waitForEndpoint = dependencies.wait || waitForDebugEndpoint;
   const running = dependencies.running || isProfileRunning;
-  const close = dependencies.close || closeChromeProfile;
+  const close = dependencies.close || closeBrowserProfile;
   const start = dependencies.start || launch;
   const pagesFor = dependencies.pages || findProfilePages;
   const focus = dependencies.focus || bringPageToFront;
   const create = dependencies.create || createGameTarget;
-  const existing = await endpointFor(profile);
+  const existing = await endpointFor(profile, browser);
   if (existing) {
-    const [page] = await pagesFor(profile);
+    const [page] = await pagesFor(profile, browser);
     if (page) {
       try { await focus(page); return { ok: true }; }
       catch { /* Open a fresh game tab in the verified browser. */ }
@@ -224,14 +253,14 @@ export async function openProfile(profile, restart = false, dependencies = {}) {
     await create(existing);
     return { ok: true };
   }
-  const isRunning = await running(profile);
+  const isRunning = await running(profile, browser);
   if (isRunning && !restart) return { requiresRestart: true };
-  if (restart && isRunning !== false) await close(profile);
-  await start(profile);
-  const ready = await waitForEndpoint(profile);
+  if (restart && isRunning !== false) await close(profile, browser);
+  await start(profile, true, browser);
+  const ready = await waitForEndpoint(profile, browser);
   if (!ready) {
     if (!restart) return { requiresRestart: true };
-    throw new Error('Chrome abriu sem monitoramento. Feche todas as janelas deste perfil e tente novamente.');
+    throw new Error(`${browserConfig(browser).name} abriu sem monitoramento. Feche todas as janelas deste perfil e tente novamente.`);
   }
   return { ok: true };
 }

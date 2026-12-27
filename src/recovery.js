@@ -41,14 +41,14 @@ export class RecoveryMonitor {
     this.onAttempt = onAttempt;
   }
   clear(id) { this.records.delete(id); }
-  async check(id, profile) {
+  async check(id, profile, browser) {
     const now = this.now();
     let record = this.records.get(id);
     if (record && now < record.checkAt) return record.status;
     if (!record) { record = { checkAt: 0, pending: new Map(), status: null }; this.records.set(id, record); }
     record.checkAt = now + CHECK_INTERVAL_MS;
     let pages;
-    try { pages = (await this.targets(profile)).recoveryPages; }
+    try { pages = (await this.targets(profile, browser)).recoveryPages; }
     catch { return record.status; }
     const messages = [];
     for (const page of pages || []) {

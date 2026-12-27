@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { discoverChromeProfiles, openProfile, parseChromeProcess } from '../src/chrome.js';
+import { discoverChromeProfiles, openLoginProfile, openProfile, parseChromeProcess } from '../src/chrome.js';
 
 test('reconhece um novo perfil Chrome com espaços, acentos e porta dinâmica', () => {
   const profile = 'C:\\Usuários\\João Silva\\Rubini';
@@ -25,24 +25,33 @@ function fixture(overrides = {}) {
   const calls = [];
   const deps = {
     endpoint: async () => null, running: async () => false,
-    start: async () => calls.push(['start']),
+    start: async (profile, debug) => calls.push(['start', debug]),
     wait: async () => ({ port: 1234 }), close: async () => calls.push(['close']),
     pages: async () => [], focus: async () => calls.push(['focus']),
     create: async () => calls.push(['create']), ...overrides
   };
-  return { calls, run: restart => openProfile('profile', restart, deps) };
+  return { calls, run: restart => openProfile('profile', restart, deps),
+    login: restart => openLoginProfile('profile', restart, deps) };
 }
+
+test('login manual pede autorização antes de reabrir o perfil sem depuração', async () => {
+  const f = fixture({ endpoint: async () => ({ port: 1234 }) });
+  assert.deepEqual(await f.login(false), { requiresRestart: true });
+  assert.deepEqual(f.calls, []);
+  assert.deepEqual(await f.login(true), { ok: true });
+  assert.deepEqual(f.calls, [['close'], ['start', false]]);
+});
 
 test('abre com monitoramento e confirma o endpoint', async () => {
   const f = fixture();
   assert.deepEqual(await f.run(false), { ok: true });
-  assert.deepEqual(f.calls, [['start']]);
+  assert.deepEqual(f.calls, [['start', true]]);
 });
 
 test('não informa sucesso quando Chrome encaminha a abertura a um perfil sem DevTools', async () => {
   const f = fixture({ wait: async () => null });
   assert.deepEqual(await f.run(false), { requiresRestart: true });
-  assert.deepEqual(f.calls, [['start']]);
+  assert.deepEqual(f.calls, [['start', true]]);
 });
 
 test('reinicia perfil normal somente após autorização', async () => {
@@ -50,7 +59,7 @@ test('reinicia perfil normal somente após autorização', async () => {
   assert.deepEqual(await f.run(false), { requiresRestart: true });
   assert.deepEqual(f.calls, []);
   assert.deepEqual(await f.run(true), { ok: true });
-  assert.deepEqual(f.calls, [['close'], ['start']]);
+  assert.deepEqual(f.calls, [['close'], ['start', true]]);
 });
 
 test('reutiliza Chrome monitorado e cria aba quando necessário', async () => {

@@ -70,17 +70,20 @@ function button(label, action, className = 'secondary') {
   const node = el('button', label, className); node.type = 'button';
   node.onclick = async () => {
     node.disabled = true;
-    if (label === 'Abrir Chrome') node.textContent = 'Abrindo…';
+    if (label.startsWith('Abrir ') || label === 'Login manual') node.textContent = 'Abrindo…';
     try { await run(action); }
     finally { node.disabled = false; node.textContent = label; }
   };
   return node;
 }
-async function openBrowser(id) {
-  const route = 'accounts/' + id + '/open';
+async function openBrowser(id, manual = false) {
+  const name = latestAccounts.find(account => account.id === id)?.browser === 'edge' ? 'Edge' : 'Chrome';
+  const route = 'accounts/' + id + (manual ? '/login' : '/open');
   const result = await api(route, {});
   if (!result?.requiresRestart) return;
-  const message = 'O perfil está aberto sem conexão com o manager. Fechar e reabrir este perfil do Chrome com DevTools?';
+  const message = manual
+    ? `Fechar e reabrir este perfil do ${name} para login manual? As automações ficarão pausadas até você usar Abrir ${name}.`
+    : `O perfil está aberto sem conexão com o manager. Fechar e reabrir este perfil do ${name} com DevTools?`;
   if (await ask(message)) await api(route, { restart: true });
 }
 function setting(account, title, key, description, warning = false) {
@@ -316,7 +319,7 @@ const actionLabels = {
   bestiary_lock: 'Bloqueio do avanço automático', bestiary_phase: 'Troca de fase do bestiário',
   bags_open: 'Abertura de bags', bags_skip: 'Pular animação', bags_equip: 'Equipar recomendados',
   bags_sell: 'Venda', bags_dismantle: 'Desmanche', settings: 'Configuração alterada',
-  open_browser: 'Abrir Chrome', login_browser: 'Abrir Chrome'
+  open_browser: 'Abrir navegador', login_browser: 'Login manual'
 };
 function phaseDuration(seconds) {
   if (typeof seconds !== 'number' || !Number.isFinite(seconds) || seconds <= 0) return 'Duração indisponível';
@@ -593,7 +596,7 @@ function renderNavigation(accounts) {
   }
 }
 function workspaceKey(a) {
-  return JSON.stringify([a.id, a.displayName, a.source, !!a.identity?.connected, a.identity?.nickname,
+  return JSON.stringify([a.id, a.displayName, a.source, a.browser, !!a.identity?.connected, a.identity?.nickname,
     a.identity?.tierCatalog, a.furyEnabled, a.furyMode, a.inventoryMode, a.bagsEnabled, a.bagThreshold,
     a.bestiaryEnabled, a.bestiarySamples, a.eventsEnabled, a.streamChestEnabled, a.tierEnabled, a.tierSelections, a.recoveryEnabled, activeTab]);
 }
@@ -617,11 +620,29 @@ function renderWorkspace() {
     'connection-badge' + (account.identity?.connected ? ' connected' : ''));
   const headActions = el('div', null, 'head-actions');
   headActions.append(badge);
-  if (account.source !== 'discovered') headActions.append(
-    button('Abrir Chrome', () => openBrowser(account.id), ''));
+  const browserName = account.browser === 'edge' ? 'Edge' : 'Chrome';
+  if (account.source !== 'discovered') {
+    const select = el('select');
+    select.setAttribute('aria-label', 'Navegador da conta');
+    for (const [value, label] of [['chrome', 'Chrome'], ['edge', 'Edge']]) {
+      const option = el('option', label);
+      option.value = value;
+      select.append(option);
+    }
+    select.value = account.browser || 'chrome';
+    select.onchange = () => run(async () => {
+      select.disabled = true;
+      try { await api('accounts/' + account.id + '/update', { browser: select.value }); }
+      catch (error) { select.value = account.browser || 'chrome'; throw error; }
+      finally { select.disabled = false; }
+    });
+    headActions.append(select, button('Abrir ' + browserName, () => openBrowser(account.id), ''));
+  } else {
+    headActions.append(el('span', browserName, 'connection-badge'));
+  }
   headActions.append(button('Histórico', () => openHistory(account)));
   headActions.append(button('Excluir conta', async () => {
-    if (await ask('Excluir o cadastro de ' + account.displayName + '? O perfil Chrome será preservado.'))
+    if (await ask('Excluir o cadastro de ' + account.displayName + '? Os perfis do navegador serão preservados.'))
       await api('accounts/' + account.id + '/remove', {});
   }, 'danger'));
   head.append(title, headActions); panel.append(head);
@@ -687,8 +708,12 @@ function renderWorkspace() {
   } else if (activeTab === 'loot') {
     content.append(lootPanel(account));
   } else {
-    content.append(el('h3', 'Acesso e cadastro'), el('p', 'Abra o perfil Chrome ou gerencie o cadastro local.', 'section-help'));
+    content.append(el('h3', 'Acesso e cadastro'), el('p', 'Navegador da conta: ' + browserName, 'section-help'));
     const actions = el('div', null, 'actions');
+    if (account.source !== 'discovered') {
+      content.append(el('p', `Cada navegador mantém seu próprio login. Se a Twitch recusar o login, use Login manual. Depois de entrar no Rubini, clique em Abrir ${browserName} para retomar as automações.`, 'section-help'));
+      actions.append(button('Login manual', () => openBrowser(account.id, true)));
+    }
     actions.append(button('Renomear', async () => {
       const name = await ask('Nome da conta', account.displayName);
       if (name !== null) await api('accounts/' + account.id + '/update', { displayName: name });

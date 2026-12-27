@@ -39,8 +39,12 @@ if (!app.requestSingleInstanceLock()) {
       const [, id, action] = match;
       if (action === 'loot') return monitor.searchLoot(id, body);
       if (action === 'history') { store.get(id); return history.list(id, body); }
-      if (action === 'open' || action === 'login') return monitor.open(id, body.restart === true);
+      if (action === 'open' || action === 'login') return monitor.open(id, body.restart === true, action === 'login');
       if (action === 'update') {
+        if ('browser' in body) {
+          await monitor.changeBrowser(id, body.browser);
+          return { ok: true };
+        }
         const previous = inventoryMode(store.get(id));
         if (('inventoryMode' in body || 'bagsEnabled' in body) && monitor.bagBusy.has(id))
           throw new Error('Inventário em operação. Aguarde a conclusão para trocar o modo.');

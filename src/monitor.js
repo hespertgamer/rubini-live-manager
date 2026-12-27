@@ -1,4 +1,4 @@
-import { findProfilePages, inspectProfileTargets, evaluatePage, openProfile, isProfileRunning, discoverChromeProfiles } from './chrome.js';
+import { findProfilePages, inspectProfileTargets, evaluatePage, openProfile, openLoginProfile, isProfileRunning, discoverBrowserProfiles } from './chrome.js';
 import { findFuryButton } from './fury.js';
 import { furyWatcherExpression } from './fury-action.js';
 import { identityExpression, mapGameScreen } from './telemetry.js';
@@ -64,32 +64,34 @@ export class FuryMonitor {
   }
   async scan() {
     try {
-      const { profiles, unavailable } = await discoverChromeProfiles();
-      if (unavailable) {
-        this.discovery = { status: 'Não foi possível listar os processos Chrome.', imported: 0 };
-        return this.discovery;
-      }
+      const browsers = ['chrome', 'edge'];
+      const scans = await Promise.all(browsers.map(async browser => ({
+        browser, ...await discoverBrowserProfiles(browser)
+      })));
+      if (scans.every(scan => scan.unavailable)) throw new Error('Não foi possível listar os processos do Chrome e do Edge.');
       let imported = 0, rubiniPages = 0;
-      for (const profile of profiles) {
-        const targets = await inspectProfileTargets(profile);
-        rubiniPages += targets.pages.length;
-        for (const page of targets.pages) {
-          let identity;
-          try { identity = await evaluatePage(page, identityExpression); } catch { continue; }
-          if (!identity?.connected || !identity.nickname) continue;
-          const before = this.store.accounts.length;
-          await this.store.importSession(profile, identity.nickname);
-          imported += this.store.accounts.length - before;
+      for (const { browser, profiles } of scans) {
+        for (const profile of profiles) {
+          const targets = await inspectProfileTargets(profile, browser);
+          rubiniPages += targets.pages.length;
+          for (const page of targets.pages) {
+            let identity;
+            try { identity = await evaluatePage(page, identityExpression); } catch { continue; }
+            if (!identity?.connected || !identity.nickname) continue;
+            const before = this.store.accounts.length;
+            await this.store.importSession(profile, identity.nickname, browser);
+            imported += this.store.accounts.length - before;
+          }
         }
       }
-      this.discovery = { status: `Busca concluída · ${rubiniPages} aba(s) Rubini no Chrome.`, imported };
+      this.discovery = { status: `Busca concluída · ${rubiniPages} aba(s) Rubini no Chrome e no Edge.`, imported };
     } catch (error) {
       this.discovery = { status: 'Falha na busca: ' + error.message, imported: 0 };
     }
     return this.discovery;
   }
   state(id) {
-    if (!this.states.has(id)) this.states.set(id, { status: 'Aguardando Chrome', clicks: 0, lastClick: null, identity: null });
+    if (!this.states.has(id)) this.states.set(id, { status: 'Aguardando navegador', clicks: 0, lastClick: null, identity: null });
     return this.states.get(id);
   }
   async logAction(id, action, status = 'ok', details = {}) {
@@ -103,7 +105,7 @@ export class FuryMonitor {
     if (!nickname) throw new Error('Conecte a conta para consultar o catálogo.');
     const query = typeof request?.query === 'string' ? request.query.trim().slice(0, 80) : '';
     const itemId = typeof request?.itemId === 'string' ? request.itemId.slice(0, 120) : undefined;
-    for (const page of await findProfilePages(this.profile(id))) {
+    for (const page of await findProfilePages(this.profile(id), account.browser)) {
       const result = await evaluatePage(page, lootExpression(nickname, { query, itemId }), { timeout: 15000 });
       if (result?.ok) return result;
     }
@@ -308,30 +310,59 @@ export class FuryMonitor {
     } catch (error) { state.eventos = { ...state.eventos, status: 'Coleta · ' + error.message }; }
     finally { this.eventBusy.delete(id); }
   }
-  async open(id, restart = false) {
+  async changeBrowser(id, browser) {
+    const account = this.store.get(id);
+    if ((account.browser || 'chrome') === browser) return;
+    if (this.busy.has('open:' + id) || this.removing.has(id)) throw new Error('Aguarde a operação da conta terminar.');
+    this.busy.add('open:' + id);
+    try {
+      if (this.busy.has(id) || this.bagBusy.has(id) || this.bestiary.busy.has(id) ||
+          this.eventBusy.has(id) || this.chestBusy.has(id))
+        throw new Error('Conta em operação. Tente novamente em instantes.');
+      await this.store.update(id, { browser });
+      this.stopFury(id);
+      this.recovery.clear(id);
+      this.resetBags(id);
+      const state = this.state(id);
+      this.states.set(id, { status: 'Aguardando navegador', identity: null, clicks: state.clicks, lastClick: state.lastClick });
+    } finally { this.busy.delete('open:' + id); }
+  }
+  async open(id, restart = false, manual = false) {
     const account = this.store.get(id);
     if (account.source === 'discovered') {
-      if ((await findProfilePages(this.profile(id))).length) return { ok: true };
-      throw new Error('Abra o perfil original no Chrome com DevTools para retomar a sessão importada.');
+      if (manual) throw new Error('Faça login no perfil original.');
+      if ((await findProfilePages(this.profile(id), account.browser)).length) return { ok: true };
+      throw new Error('Abra o perfil original com DevTools para retomar a sessão importada.');
     }
     if (this.busy.has('open:' + id)) return;
     this.busy.add('open:' + id);
     try {
-      const result = await openProfile(this.profile(id), restart);
-      if (!result.requiresRestart) this.state(id).status = 'Chrome conectado · aguardando login';
-      if (!result.requiresRestart) await this.logAction(id, 'open_browser');
+      const result = await (manual ? openLoginProfile : openProfile)(this.profile(id), restart, { browser: account.browser });
+      if (!result.requiresRestart) {
+        const state = this.state(id);
+        state.manualLogin = manual;
+        if (manual) {
+          this.stopFury(id);
+          state.identity = null;
+          state.mapping = null;
+        }
+        const name = account.browser === 'edge' ? 'Edge' : 'Chrome';
+        state.status = manual ? 'Login manual · depois use Abrir ' + name : name + ' conectado · aguardando login';
+        await this.logAction(id, manual ? 'login_browser' : 'open_browser');
+      }
       return result;
     }
     finally { this.busy.delete('open:' + id); }
   }
   async tick(id) {
     if (this.removing.has(id)) return;
-    if (this.busy.has(id)) return;
+    if (this.busy.has(id) || this.busy.has('open:' + id)) return;
     this.busy.add(id);
     const state = this.state(id);
     try {
       const account = this.store.get(id);
-      const { pages, connected } = await inspectProfileTargets(this.profile(id));
+      if (state.manualLogin) return;
+      const { pages, connected } = await inspectProfileTargets(this.profile(id), account.browser);
       state.identity = null;
       state.mapping = null;
       let page, identity;
@@ -344,16 +375,17 @@ export class FuryMonitor {
       if (!page) {
         this.stopFury(id);
         state.recovery = account.recoveryEnabled !== false
-          ? await this.recovery.check(id, this.profile(id)) : null;
+          ? await this.recovery.check(id, this.profile(id), account.browser) : null;
         if (account.recoveryEnabled === false) this.recovery.clear(id);
         if (state.recovery) { state.status = state.recovery; return; }
         if (pages.length) { state.status = 'Aguardando login da conta associada'; return; }
-        const running = connected ? true : await isProfileRunning(this.profile(id));
+        const running = connected ? true : await isProfileRunning(this.profile(id), account.browser);
+        const name = account.browser === 'edge' ? 'Edge' : 'Chrome';
         state.status = connected ? 'Aguardando página do jogo' : running === true
-          ? 'Aguardando conexão · use Abrir Chrome para reconectar' : 'Aguardando Chrome';
+          ? 'Aguardando conexão · use Abrir ' + name + ' para reconectar' : 'Aguardando ' + name;
         return;
       }
-      if (!account.gameNickname) await this.store.importSession(this.profile(id), identity.nickname);
+      if (!account.gameNickname) await this.store.importSession(this.profile(id), identity.nickname, account.browser);
       state.identity = identity;
       if (this.eventPages.get(id) !== page) this.stopFury(id);
       this.eventPages.set(id, page);
@@ -361,7 +393,7 @@ export class FuryMonitor {
       const mapping = await evaluatePage(page, `(${mapGameScreen})((${findFuryButton}))`);
       state.mapping = mapping;
       if (mapping?.game) { this.recovery.clear(id); state.recovery = null; }
-      else if (account.recoveryEnabled !== false) state.recovery = await this.recovery.check(id, this.profile(id));
+      else if (account.recoveryEnabled !== false) state.recovery = await this.recovery.check(id, this.profile(id), account.browser);
       else { this.recovery.clear(id); state.recovery = null; }
       if (!identity?.connected) { state.status = 'Aguardando login'; return; }
       void this.collectClears(id, page, identity.nickname);

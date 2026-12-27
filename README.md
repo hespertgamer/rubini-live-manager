@@ -1,24 +1,26 @@
 # Rubini Live Manager
 
-Aplicativo desktop local para Windows. O manager usa o protocolo DevTools do Chrome para ler a página do jogo e acionar Fury. Não requer extensão, código de vínculo ou servidor web.
+Aplicativo desktop local para Windows. O manager usa o protocolo DevTools do Chrome ou do Edge para ler a página do jogo e acionar Fury. Não requer extensão, código de vínculo ou servidor web.
 
 ## Executar
 
-Requer Node.js 22 ou superior e Google Chrome. Na pasta do projeto, execute `pnpm install` e `pnpm start`. Use **Abrir Chrome** no cartão da conta. Para abrir a primeira conta ao iniciar, use `pnpm start -- --open-first`.
+Requer Node.js 22 ou superior e Google Chrome ou Microsoft Edge. Na pasta do projeto, execute `npm.cmd ci` e `npm.cmd start`. Escolha o navegador no cartão da conta e clique em **Abrir Chrome** ou **Abrir Edge**. Para abrir a primeira conta ao iniciar, use `npm.cmd start -- --open-first`.
 
-Cada cadastro usa um perfil permanente em `data/profiles-chrome/<id>`. Cookies e login permanecem nesse perfil enquanto a sessão do site for válida. O manager associa o perfil ao cadastro pelo ID local e exibe o nickname lido no jogo.
+Cada cadastro mantém um perfil por navegador em `data/profiles-chrome/<id>` e `data/profiles-edge/<id>`. A escolha é salva por conta e o Chrome é o padrão. Ao trocar, faça login no navegador escolhido se ele ainda não tiver uma sessão válida. O manager monitora o perfil selecionado e preserva o login do anterior.
 
-O manager busca automaticamente, a cada 20 segundos, perfis Chrome abertos com DevTools e páginas Rubini autenticadas. Use **Buscar sessões abertas** para solicitar uma busca imediata. Perfis encontrados são associados pelo caminho e pelo nickname, sem copiar cookies ou credenciais. O monitor acompanha as abas importadas enquanto estiver aberto. Se um cadastro importado for removido, ele não será recriado automaticamente.
+O manager busca automaticamente, a cada 20 segundos, perfis do Chrome e do Edge abertos com DevTools e páginas Rubini autenticadas. Use **Buscar sessões** para solicitar uma busca imediata. Perfis encontrados são associados pelo caminho e pelo nickname, sem copiar cookies ou credenciais. As sessões importadas ficam vinculadas ao navegador original. Se um cadastro importado for removido, ele não será recriado automaticamente.
 
-Use **Abrir Chrome** para iniciar o perfil da conta com depuração remota e faça login na janela aberta. Se o perfil já estiver aberto sem conexão, o manager pede autorização para fechar e reabrir somente esse perfil. A abertura é confirmada após verificar a conexão com o Chrome.
+O botão de abertura inicia o perfil da conta com depuração remota. Se o perfil já estiver aberto sem conexão, o manager pede autorização para fechar e reabrir somente esse perfil. A abertura é confirmada após verificar a conexão.
 
-Para importar uma sessão externa, use um diretório de dados dedicado e habilite a depuração remota do Chrome. Abrir o painel DevTools com F12 não habilita essa conexão. A busca considera apenas as páginas do Rubini.
+Se a Twitch recusar o login, use **Gerenciar conta → Login manual**. O navegador reabre o mesmo perfil sem depuração remota. Após entrar no Rubini, use **Abrir Chrome** ou **Abrir Edge** e confirme a reabertura para retomar as automações.
+
+Para importar uma sessão externa, use um diretório de dados dedicado e habilite a depuração remota do navegador. Abrir o painel DevTools com F12 não habilita essa conexão. A busca considera apenas as páginas do Rubini.
 
 ## Reconexão em manutenção
 
 Com **Reconexão automática** habilitada, o manager detecta páginas de manutenção ou erros de conexão do Rubini e tenta recarregá-las a cada cinco minutos. Se o jogo redirecionou para uma página de manutenção, o manager retorna à rota do jogo quando a página voltar. O monitor para de recarregar quando a página deixa de indicar manutenção.
 
-A reconexão exige o Chrome com DevTools disponível e o manager aberto. Se o site exigir novo login, faça login normalmente.
+A reconexão exige o navegador com DevTools disponível e o manager aberto. Se o site exigir novo login, faça login normalmente.
 
 ## Automação de bags
 
@@ -74,14 +76,14 @@ As assinaturas foram verificadas no código público do jogo. Os testes usam uma
 
 ## Funcionamento
 
-- `src/chrome.js` inicia o Chrome com um perfil independente e uma porta DevTools dinâmica em loopback. Descobre o endpoint pelo arquivo DevToolsActivePort e valida o identificador do navegador. Para portas fixas, confere o perfil no processo principal do Chrome.
+- `src/chrome.js` inicia o navegador com um perfil independente e uma porta DevTools dinâmica em loopback. Descobre o endpoint pelo arquivo DevToolsActivePort e valida o identificador do navegador. Para portas fixas, confere o perfil no processo principal do navegador.
 - `src/telemetry.js` lê a identidade pública e os personagens em campo. A leitura depende da estrutura da página do Rubini. Os níveis são lidos do estado do jogo no iframe.
 - `src/fury.js` identifica o botão Fury visível e habilitado. `src/game-click.js` envia o clique pelo DevTools e usa fallback DOM quando o ponteiro não está disponível. Uma entrega incerta não é repetida imediatamente.
 - `src/monitor.js` verifica a sessão a cada três segundos. A automação pode ser pausada por conta. O manager precisa permanecer aberto.
 
 A porta DevTools permite controle local do navegador. Outros programas locais podem acessar a sessão enquanto o Chrome monitorado estiver aberto. Não exponha essa porta à rede. O manager não lê senhas nem cookies.
 
-Se o Chrome estiver instalado em outro local, defina `CHROME_PATH` com o caminho completo de chrome.exe. Os dados e perfis locais são ignorados pelo Git. Remover um cadastro preserva o diretório do perfil.
+Para instalações em outros locais, defina `CHROME_PATH` com o caminho completo de chrome.exe ou `EDGE_PATH` com o de msedge.exe. Os dados e perfis locais são ignorados pelo Git. Remover um cadastro preserva os diretórios dos perfis.
 
 ## Testes
 

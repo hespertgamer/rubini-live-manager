@@ -34,8 +34,8 @@ export class AccountStore {
     return this;
   }
 
-  profile(account) {
-    return account.browserProfile || path.join(this.directory, 'profiles-chrome', account.id);
+  profile(account, browser = account.browser || 'chrome') {
+    return account.browserProfile || path.join(this.directory, 'profiles-' + browser, account.id);
   }
 
   matchesSession(account, profile, nickname) {
@@ -43,9 +43,11 @@ export class AccountStore {
       (!account.gameNickname || account.gameNickname.toLowerCase() === nickname.toLowerCase());
   }
 
-  async importSession(profile, nickname) {
+  async importSession(profile, nickname, browser = 'chrome') {
     if (typeof nickname !== 'string' || !nickname.trim() || nickname.length > 80) return null;
     nickname = nickname.trim();
+    if (this.accounts.some(account => !account.browserProfile && (account.browser || 'chrome') !== browser &&
+      profileKey(this.profile(account, browser)) === profileKey(profile))) return null;
     const existing = this.accounts.find(account => this.matchesSession(account, profile, nickname));
     if (existing) {
       if (!existing.gameNickname) { existing.gameNickname = nickname; await this.save(); }
@@ -54,7 +56,7 @@ export class AccountStore {
     if (this.ignored.some(item => item.profile === profileKey(profile) &&
       (!item.nickname || item.nickname.toLowerCase() === nickname.toLowerCase()))) return null;
     const account = { id: randomUUID(), displayName: nickname, gameNickname: nickname,
-      browserProfile: path.resolve(profile), source: 'discovered', furyEnabled: true, createdAt: new Date().toISOString() };
+      browser, browserProfile: path.resolve(profile), source: 'discovered', furyEnabled: true, createdAt: new Date().toISOString() };
     this.accounts.push(account);
     await this.save();
     return account;
@@ -88,6 +90,8 @@ export class AccountStore {
 
   async update(id, changes) {
     const account = this.get(id);
+    if ('browser' in changes && (!['chrome', 'edge'].includes(changes.browser) || account.browserProfile))
+      throw new Error('Navegador inválido para esta conta.');
     if ('furyMode' in changes && !['all', 'boss_raid'].includes(changes.furyMode))
       throw new Error('Modo Fury inválido.');
     if ('tierSelections' in changes && !validTierSelections(changes.tierSelections))
@@ -105,6 +109,7 @@ export class AccountStore {
       account.displayName = name;
     }
     if (typeof changes.furyEnabled === 'boolean') account.furyEnabled = changes.furyEnabled;
+    if ('browser' in changes) account.browser = changes.browser;
     if ('furyMode' in changes) account.furyMode = changes.furyMode;
     if (typeof changes.bagsEnabled === 'boolean') {
       account.bagsEnabled = changes.bagsEnabled;
@@ -164,7 +169,8 @@ export class AccountStore {
 
   async remove(id) {
     const account = this.get(id);
-    this.ignored.push({ profile: profileKey(this.profile(account)), nickname: account.gameNickname || null });
+    for (const browser of account.browserProfile ? [account.browser] : ['chrome', 'edge'])
+      this.ignored.push({ profile: profileKey(this.profile(account, browser)), nickname: account.gameNickname || null });
     await writeFile(this.ignoredFile, JSON.stringify(this.ignored, null, 2), 'utf8');
     this.accounts = this.accounts.filter((item) => item.id !== id);
     await this.save();
