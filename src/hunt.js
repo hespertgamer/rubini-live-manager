@@ -2,8 +2,9 @@ import { huntMode } from './accounts.js';
 import { BestiaryMonitor } from './bestiary-monitor.js';
 import { bestiaryExpression } from './bestiary-bridge.js';
 import { evaluatePage } from './chrome.js';
+import { HUNT_INTERVAL_MS } from './hunt-rates.js';
 
-export const HUNT_INTERVAL_MS = 30 * 60 * 1000;
+export { HUNT_INTERVAL_MS };
 
 export class HuntMonitor {
   constructor(store, evaluate = evaluatePage, onAction = async () => {}, now = Date.now) {

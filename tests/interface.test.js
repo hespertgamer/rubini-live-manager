@@ -7,7 +7,10 @@ import { offlineBoard } from '../src/legacy.js';
 
 class Element {
   constructor(tag = 'div') { this.tag = tag; this.children = []; this.dataset = {}; this.attributes = {}; }
-  append(...nodes) { this.children.push(...nodes); }
+  append(...nodes) {
+    for (const node of nodes) node.parentElement = this;
+    this.children.push(...nodes);
+  }
   replaceChildren(...nodes) { this.children = [...nodes]; }
   setAttribute(key, value) { this.attributes[key] = value; }
   get lastElementChild() { return this.children.at(-1); }
@@ -80,8 +83,10 @@ test('interface alterna contas e seções sem reconstruir controles a cada atual
     ['Episódio 7 · Fase 6', 'Episódio 5 · Fase 1', 'Episódio 2 · Fase 2']);
   assert.deepEqual(indicator.children.slice(1, 4).map(row => row.children[2].textContent),
     ['1.200,5 XP/min', '250 moedas/min', '1,25 bags/min']);
+  accounts[0].identity.improvement = { remaining: 9 };
   accounts[0].identity.owl = { available: true, seconds: 10500, price: 56000 };
   await vm.runInContext('refresh()', context);
+  assert.match(indicator.children[4].textContent, /Faltam 9 bags/);
   assert.match(indicator.lastElementChild.textContent, /2h 55min · Compra automática · 56.000 moedas/);
   accounts[0].huntMode = 'bag';
   await vm.runInContext('refresh()', context);
@@ -89,6 +94,8 @@ test('interface alterna contas e seções sem reconstruir controles a cada atual
   accounts[0].huntMode = 'off';
   await vm.runInContext('refresh()', context);
   assert.equal(vm.runInContext('phaseLabel(12, 5)', context), 'Episódio 3 · Fase 2');
+  assert.match(vm.runInContext("terminalLine({ type: 'action', action: 'bags_improvement', details: { phase: 114, perEpisode: 10, remaining: 1, available: true } })", context),
+    /Contador de melhoria.*Episódio 12 · Fase 4.*Falta 1 bag/);
   assert.match(vm.runInContext("terminalLine({ type: 'action', action: 'hunt_exp', details: { phase: 10, perEpisode: 5 } })", context),
     /Episódio 2 · Fase 5/);
   nodes.get('#accounts').children[0].children[1].children[1].onclick();
@@ -106,7 +113,7 @@ test('interface alterna contas e seções sem reconstruir controles a cada atual
   assert.equal(upgrade.children[0].lastElementChild.placeholder, 'Wand of Defiance');
   assert.equal(upgrade.children[1].lastElementChild.placeholder, 'Cobra Wand');
   assert.equal(upgrade.children[2].lastElementChild.placeholder, '7-5');
-  assert.equal(upgrade.children[3].lastElementChild.placeholder, 'Última fase liberada');
+  assert.equal(upgrade.children[4].lastElementChild.placeholder, 'Última fase liberada');
   assert.equal(upgrade.lastElementChild.textContent, 'Ativar Por Melhoria');
   accounts[0].identity.locked = [{ name: 'Cobra Wand', hero: 'Sorcerer', power: '1.880', family: 'arma' }];
   accounts[0].identity.equipment = [
@@ -122,8 +129,8 @@ test('interface alterna contas e seções sem reconstruir controles a cada atual
   assert.deepEqual(catalog.children.map(item => item.value), ['Lion Spangenhelm', 'Cobra Wand']);
   assert.equal(catalog.children[0].label, 'capacete');
   assert.match(catalog.children[1].label, /arma.*Travado/);
-  assert.equal(upgrade.children[4].children[0].value, '8-8');
-  assert.equal(upgrade.children[4].children[5].value, '8-3');
+  assert.equal(upgrade.children[6].children[0].value, '8-8');
+  assert.equal(upgrade.children[6].children[5].value, '8-3');
   nodes.get('#account-nav').children[1].onclick();
   assert.notEqual(nodes.get('#accounts').children[0], panel);
   assert.equal(nodes.get('#accounts').children[0].children[2].children[0].children[1].textContent, 'Aguardando dados do jogo');
@@ -148,18 +155,31 @@ test('interface alterna contas e seções sem reconstruir controles a cada atual
   const activeForm = activeHunt.querySelector('form');
   assert.equal(activeForm.lastElementChild.textContent, 'Salvar alterações');
   activeForm.children[2].lastElementChild.value = '6-4';
-  activeForm.children[3].lastElementChild.value = '8-3';
+  activeForm.children[4].lastElementChild.value = '8-3';
   await activeForm.onsubmit({ preventDefault() {} });
   assert.equal(accounts[1].upgrade.phase, '8-3');
   assert.equal(accounts[1].upgrade.farmPhase, '6-4');
   const savedForm = nodes.get('#accounts').children[0].children[3].querySelector('form');
   assert.equal(savedForm.children[2].lastElementChild.value, '6-4');
-  assert.equal(savedForm.children[3].lastElementChild.value, '8-3');
+  assert.equal(savedForm.children[4].lastElementChild.value, '8-3');
   savedForm.children[2].lastElementChild.value = '';
-  savedForm.children[3].lastElementChild.value = '';
+  savedForm.children[4].lastElementChild.value = '';
   await savedForm.onsubmit({ preventDefault() {} });
   assert.equal(accounts[1].upgrade.phase, undefined);
   assert.equal(accounts[1].upgrade.farmPhase, undefined);
+  const automatic = nodes.get('#accounts').children[0].children[3].querySelector('form');
+  for (const index of [3, 5]) {
+    const check = automatic.children[index].children[0];
+    check.checked = true;
+    check.onchange();
+    assert.equal(automatic.children[index - 1].lastElementChild.disabled, true);
+  }
+  await automatic.onsubmit({ preventDefault() {} });
+  assert.equal(accounts[1].upgrade.farmPhase, 'gold');
+  assert.equal(accounts[1].upgrade.phase, 'latest');
+  const restored = nodes.get('#accounts').children[0].children[3].querySelector('form');
+  assert.equal(restored.children[3].children[0].checked, true);
+  assert.equal(restored.children[5].children[0].checked, true);
   await activeHunt.children[3].onclick();
   assert.equal(accounts[1].huntMode, 'off');
 
@@ -241,4 +261,15 @@ test('interface alterna contas e seções sem reconstruir controles a cada atual
     ['dano'], ['xp'], ['slot', 'valioso', 'sorte', 'bag_dupla', 'rally_dura'], ['andar']
   ]);
   assert.equal(suggest.hidden, true);
+  vm.runInContext(await readFile(new URL('../public/skills.js', import.meta.url), 'utf8'), context);
+  accounts[1].identity.characters = [{ name: 'Knight' }, { name: 'Paladin' }];
+  accounts[1].identity.tierCatalog = [{ hero: 'Monk', slots: [] }];
+  await vm.runInContext('refresh()', context);
+  const skillsTab = nodes.get('#accounts').children[0].children[1].children.find(tab => tab.textContent === 'Habilidades');
+  skillsTab.onclick();
+  const skills = nodes.get('#accounts').children[0].children[3].children[0];
+  assert.equal(skills.children[1].children.length, 1);
+  const build = skills.children[1].lastElementChild.lastElementChild;
+  assert.deepEqual(build.children.map(option => option.textContent), ['Boss – Dano', 'Boss – Defesa', 'Hunt – Dano', 'Hunt – Defesa']);
+  assert.equal(build.value, 'boss-damage');
 });

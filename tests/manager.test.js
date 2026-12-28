@@ -14,6 +14,28 @@ import { identityExpression } from '../src/telemetry.js';
 import { nextBagStep, bagExpression } from '../src/bags.js';
 import { RecoveryMonitor, RECOVERY_INTERVAL_MS } from '../src/recovery.js';
 
+test('registra a leitura inicial e alterações do contador por conta, sem repetir a mesma leitura', async () => {
+  const events = [];
+  const monitor = new FuryMonitor({}, { action: (...args) => events.push(args) });
+  const record = (id, remaining, phase) => monitor.recordImprovement(id, {
+    improvement: { remaining, phase }, perEpisode: 10
+  });
+  await record('a', 9, 73);
+  await record('a', 9, 114);
+  await record('b', 9, 72);
+  await record('a', 1, 114);
+  await record('a', 19, 114);
+  assert.deepEqual(events.map(([id, action, , details]) => [id, action, details.remaining, details.phase]), [
+    ['a', 'bags_improvement', 9, 73], ['b', 'bags_improvement', 9, 72],
+    ['a', 'bags_improvement', 1, 114], ['a', 'bags_improvement', 19, 114]
+  ]);
+  assert.equal(events.at(-1)[3].previous, 1);
+  for (const count of [18, 19, 20, 20]) {
+    await monitor.recordImprovement('c', { improvement: { remaining: 1, count, available: false } });
+  }
+  assert.deepEqual(events.slice(4).map(row => row[3].count), [18, 19, 20]);
+});
+
 test('cadastro persiste contas e preferências', async () => {
   const directory = await mkdtemp(path.join(os.tmpdir(), 'rubini-test-'));
   try {
@@ -43,7 +65,8 @@ test('cadastro persiste contas e preferências', async () => {
     await assert.rejects(store.update(account.id, { huntMode: 'loot' }));
     await assert.rejects(store.update(account.id, { huntMode: 'upgrade' }));
     await assert.rejects(store.update(account.id, { upgrade: { food: 'Cobra Wand', target: ' ' } }));
-    await assert.rejects(store.update(account.id, { upgrade: { food: 'Cobra Wand', target: 'cobra wand ' } }));
+    await store.update(account.id, { huntMode: 'upgrade', upgrade: { food: 'Cobra Wand', target: 'cobra wand ' } });
+    assert.deepEqual(store.get(account.id).upgrade, { food: 'Cobra Wand', target: 'cobra wand' });
     await store.update(account.id, { huntMode: 'upgrade', upgrade: { food: ' Wand of Defiance ', target: 'Cobra Wand' } });
     const saved = (await new AccountStore(directory).load()).get(account.id);
     assert.equal(huntMode(saved), 'upgrade');
@@ -136,7 +159,8 @@ test('renova a Coruja até o limite e pausa as compras em Por Bag', async () => 
   assert.equal(game.e.bencaos.xp, 0);
 });
 
-test('hunts por EXP, Gold e Bag reavaliam a cada 30 minutos e trocam só quando necessário', async () => {
+test('hunts por EXP, Gold e Bag reavaliam a cada minuto e trocam só quando necessário', async () => {
+  assert.equal(HUNT_INTERVAL_MS, 60000);
   let clock = 1000, preferred = 12, goldPhase = 6, bagPhase = 9;
   const commands = [], logs = [];
   const account = { huntMode: 'exp', gameNickname: 'Conta' };
@@ -398,6 +422,8 @@ test('inventário preserva itens bloqueados e únicos e inclui recomendados', as
     { id: 1 }, { id: 2, travado: true }, { id: 3, unico: true },
     { id: 4, melhor_que_o_vestido: true, melhor_para_o_dono: false }, { id: 5, escondida: true }
   ] }, e: {} };
+  game.v.bolsa.forEach(item => { item.tier = 0; });
+  game.e.bolsa = game.v.bolsa.map(item => ({ ...item }));
   const ri = { jogo: game, item: { recomenda() {}, tiraOLote() {} }, ouvintesDeComando: [] };
   const frame = { src: '/jogo/jogo.html', contentWindow: { RI: ri,
     MotorRubiniIdle: { trocasRecomendadas: () => ({ trocas: [] }) } },
@@ -419,8 +445,10 @@ test('hunt por melhoria abre a fila cheia e processa o lote sem equipar', () => 
 test('desmancha itens elegíveis na metade da bolsa durante a hunt por melhoria, mesmo com bags na fila', async () => {
   const upgrade = { food: 'Spangenhelm', target: 'lion spanhelm' };
   const items = [{ id: 1, nome: 'Lion Spangenhelm' }, { id: 2, nome: 'Spangenhelm', travado: true },
-    { id: 3, nome: 'Terra Helmet' }, { id: 4, nome: 'Outro elmo' }];
+    { id: 3, nome: 'Terra Helmet', raridade: 'epico' }, { id: 4, nome: 'Outro elmo' }];
   const game = { v: { bags: { fila: [{}] }, bolsa: items, espaco: { casas: 8, usadas: 4 } }, e: {} };
+  game.v.bolsa.forEach(item => { item.tier = 0; });
+  game.e.bolsa = game.v.bolsa.map(item => ({ ...item }));
   const selected = [];
   const ri = { jogo: game, ouvintesDeComando: [], item: {
     recomenda() { assert.fail('Não deve equipar recomendações'); },
@@ -439,11 +467,11 @@ test('desmancha itens elegíveis na metade da bolsa durante a hunt por melhoria,
     document: { querySelectorAll: () => [frame] } };
   const run = action => vm.runInNewContext(bagExpression(action, [], null, upgrade), context);
   const inventory = await run('inspect');
-  assert.equal(inventory.eligible, 2);
+  assert.equal(inventory.eligible, 3);
   const step = nextBagStep({ phase: 'idle' }, inventory, 20, 'dismantle', true);
   assert.equal(step.action, 'dismantle');
   assert.equal((await run(step.action)).ok, true);
-  assert.deepEqual(selected, [3, 4]);
+  assert.deepEqual(selected, [1, 3, 4]);
   assert.equal(nextBagStep({ phase: 'idle' }, { ...inventory, items: 3 }, 20, 'dismantle', true).action, 'wait');
 });
 
@@ -490,14 +518,17 @@ test('pula a animação e guarda o resumo de itens protegidos', async () => {
     MotorRubiniIdle: { trocasRecomendadas: () => ({ trocas: [] }) } } };
   const context = { URL, setTimeout, clearTimeout, location: { origin: 'https://rubini.live', pathname: '/jogos/',
     href: 'https://rubini.live/jogos/' }, document: { querySelectorAll: () => [frame] } };
-  assert.equal((await vm.runInNewContext(bagExpression('skip'), context)).ok, true);
-  assert.equal((await vm.runInNewContext(bagExpression('keep'), context)).ok, true);
+  const result = await vm.runInNewContext(bagExpression('skip'), context);
+  assert.equal(result.ok, true);
+  assert.equal(result.keepClicked, true);
   assert.deepEqual(clicks, ['skip', 'keep']);
 });
 
 test('confirma o desmanche de recomendados sem equipá-los', async () => {
   const items = [{ id: 1, marca: 'a', melhor_que_o_vestido: true }];
-  const game = { v: { bags: { fila: Array(23).fill({}) }, bolsa: items }, e: {} };
+  const game = { v: { bags: { fila: [{}] }, bolsa: items }, e: {} };
+  game.v.bolsa.forEach(item => { item.tier = 0; });
+  game.e.bolsa = game.v.bolsa.map(item => ({ ...item }));
   const listeners = [];
   let dialog = null, recommended = 1, clicks = [];
   const emit = tipo => [...listeners].forEach(fn => fn({ tipo }, { ok: true }, game));
@@ -511,6 +542,10 @@ test('confirma o desmanche de recomendados sem equipá-los', async () => {
     if (selector === '.certeza-fundo[role="alertdialog"]') return dialog?.includes('certeza-sim')
       ? { querySelector: key => key === '#certeza-titulo' ? { textContent: 'Dismantle 1 item?' } : dialogButton } : null;
     if (selector === '[data-k="abrir-todas"]') return { click() { clicks.push('abrir-todas'); emit('abrir_bag'); } };
+    if (selector === '[data-k="abrir-pular"]' && clicks.at(-1) === 'abrir-todas')
+      return { click() { clicks.push('skip'); } };
+    if (selector === '[data-k="v10-guardar"]' && clicks.at(-1) === 'skip')
+      return { click() { clicks.push('keep'); } };
     if (selector === '[data-k="v10-vestir"]' && recommended) return { click() { clicks.push('v10-vestir'); dialog = '[data-k="troca-sim"]'; } };
     if (!dialog || !selector.includes(dialog)) return null;
     return { click() {
@@ -530,7 +565,7 @@ test('confirma o desmanche de recomendados sem equipá-los', async () => {
     href: 'https://rubini.live/jogos/' }, document: { querySelectorAll: () => [frame] } };
   for (const action of ['open', 'dismantle'])
     assert.equal((await vm.runInNewContext(bagExpression(action), context)).ok, true);
-  assert.deepEqual(clicks, ['abrir-todas', '[data-k="certeza-sim"]']);
+  assert.deepEqual(clicks, ['abrir-todas', 'skip', 'keep', '[data-k="certeza-sim"]']);
   assert.equal(listeners.length, 0);
 });
 
@@ -563,6 +598,8 @@ test('reconhece desmanche simples pendente e ignora confirmação de venda', asy
 
 test('venda usa a prévia e o comando de venda e confirma somente o título correspondente', async () => {
   const game = { v: { bags: { fila: [] }, bolsa: [{ id: 1, marca: 'a', melhor_para_o_dono: true }] }, e: {} };
+  game.v.bolsa.forEach(item => { item.tier = 0; });
+  game.e.bolsa = game.v.bolsa.map(item => ({ ...item }));
   const listeners = [];
   let dialog = false, selling, previewMode;
   const button = { click() {

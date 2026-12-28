@@ -44,6 +44,15 @@ test('observa clears e só remove registros após confirmação', () => {
   assert.equal(run('peek').entries.length, 1);
   run('ack', 'Conta', { session: batch.session, seq: 1 });
   assert.equal(run('peek').entries.length, 0);
+  game.N.bag = { melhora_garantida_depois_de: 18 };
+  game.e = { bags_sem_melhora: 19 };
+  listeners[0]({ tipo: 'bag', bag: { id: 20, fase: 116 } }, false, game);
+  game.e.bags_sem_melhora = 0;
+  listeners[0]({ tipo: 'bag', bag: { id: 21, fase: 117, melhora: true } }, false, game);
+  const drops = run('peek').entries;
+  assert.equal(drops[0].status, 'sem melhoria garantida');
+  assert.equal(drops[1].status, 'melhoria confirmada');
+  assert.equal(drops[1].details.bagId, 21);
 });
 
 test('mede a fase desde a troca e a repetição desde o clear anterior', () => {

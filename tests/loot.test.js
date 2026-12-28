@@ -39,3 +39,35 @@ test('busca catálogo somente na conta conectada', () => {
   assert.equal(vm.runInNewContext(lootExpression('Conta', { query: 'Soulbastion' }), context).items[0].grade, 'Legendary');
   assert.equal(grades('Outra').ok, false);
 });
+
+test('explora grades e partes com imagens locais do jogo e rejeita filtros inválidos', async () => {
+  const game = {
+    config: { itens: { itens: [
+      { id: 'helmet', nome: 'Helmet', grade: 'epico', espaco: 'capacete', peca: 'equip-helmet' },
+      { id: 'other', nome: 'Other', grade: 'epico', espaco: 'capacete', peca: 'external' },
+      { id: 'boots', nome: 'Boots', grade: 'epico', espaco: 'bota' }
+    ] } },
+    N: { equipamento: { espacos: [{ nome: 'capacete' }, { nome: 'bota' }], raridades: [{ nome: 'epico' }] } }
+  };
+  const fetched = [];
+  const win = { RI: { jogo: game }, location: { href: 'https://rubini.live/jogo/jogo.html' },
+    RI_ARTE: { equipamentos: { icones: {
+      'equip-helmet': { src: '../assets/rubinot-cliente/equipamentos/helmet.png' },
+      external: { src: 'https://example.com/helmet.png' }
+    } } },
+    fetch: async url => { fetched.push(url); return { ok: true, arrayBuffer: async () => Uint8Array.of(1, 2).buffer }; }
+  };
+  const context = { URL, Uint8Array, btoa: value => Buffer.from(value, 'binary').toString('base64'),
+    window: { SITE: { estadoDaSessao: () => ({ logado: true, nick: 'Conta' }) } },
+    location: { origin: 'https://rubini.live', pathname: '/jogos/', href: 'https://rubini.live/jogos/' },
+    document: { querySelectorAll: () => [{ src: '/jogo/jogo.html', contentWindow: win }] } };
+  const call = request => vm.runInNewContext(lootExpression('Conta', request), context);
+  const metadata = call({ catalog: true });
+  assert.equal(metadata.slots.length, 2);
+  const result = await call({ catalog: true, grade: 'epico', slot: 'capacete' });
+  assert.equal(result.items.length, 2);
+  assert.equal(result.items[0].image, 'data:image/png;base64,AQI=');
+  assert.equal(result.items[1].image, null);
+  assert.equal(fetched.length, 1);
+  assert.equal(call({ catalog: true, grade: 'inventado', slot: 'capacete' }).ok, false);
+});

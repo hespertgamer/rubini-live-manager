@@ -259,7 +259,7 @@ function openInventoryRules(account, mode) {
       const enabled = rule.deny.length;
       if (enabled) draft[active] = rule;
       else delete draft[active];
-      help.textContent = 'A limpeza inclui recomendações e cópias de peças equipadas, inclusive as de Auto tier. A lista de proteção e as travas do jogo preservam os itens.';
+      help.textContent = 'A limpeza automática preserva itens com tier, travados ou na lista de proteção. De épico para cima, guarda todos os itens com 3 slots e a cópia mais forte de cada modelo com 2 slots.';
       for (const [index, key] of Object.keys(modes).entries()) {
         const count = draft[key]?.deny.length || 0;
         const tab = actions.children[index];
@@ -417,8 +417,8 @@ function bagSetting(account) {
   select.onchange = () => run(async () => {
     const selected = select.value;
     if (selected !== 'off' && !await ask(selected === 'sell'
-      ? 'Ativar venda automática dos itens fora da lista de proteção e sem trava?'
-      : 'Ativar desmanche automático dos itens fora da lista de proteção e sem trava?')) {
+      ? 'Ativar venda automática de itens de Tier 0 fora da lista de proteção e sem trava?'
+      : 'Ativar desmanche automático de itens de Tier 0 fora da lista de proteção e sem trava?')) {
       select.value = mode; return;
     }
     try { await api('accounts/' + account.id + '/update', { inventoryMode: selected }); }
@@ -426,7 +426,7 @@ function bagSetting(account) {
   });
   modeLabel.append(select);
   box.append(modeLabel, live(el('p'), a => mode === 'off' ? 'Venda e desmanche desativados.'
-    : a.bags?.status || 'Processa os itens fora da lista de proteção e sem trava.'));
+    : a.bags?.status || 'Processa peças de Tier 0 fora da lista de proteção e sem trava.'));
   const label = el('label', null, 'threshold-label'), input = el('input');
   input.type = 'number'; input.min = '1'; input.max = '9999'; input.step = '1';
   input.value = account.bagThreshold ?? 20;
@@ -480,6 +480,12 @@ const huntUnits = { exp: 'XP/min', gold: 'moedas/min', bag: 'bags/min' };
 const huntLabels = { exp: 'Por EXP', gold: 'Por Gold', bag: 'Por Bag', bestiary: 'Por Bestiário', upgrade: 'Por Melhoria' };
 const huntNumber = new Intl.NumberFormat('pt-BR', { maximumFractionDigits: 3 });
 
+function improvementText(counter) {
+  if (counter.remaining === 1 && counter.available === false)
+    return 'Limite atingido · Garantia indisponível com a equipe atual';
+  if (counter.remaining === 1 && counter.available === undefined) return 'Limite atingido · Aguardando confirmação da garantia';
+  return counter.remaining === 1 ? 'Falta 1 bag' : 'Faltam ' + counter.remaining + ' bags';
+}
 function huntIndicator() {
   const panel = el('section', null, 'hunt-indicator');
   const current = live(el('strong'), a => {
@@ -505,6 +511,13 @@ function huntIndicator() {
     row.append(el('span', 'Melhor hunt ' + huntLabels[mode].toLowerCase()), phase, value);
     panel.append(row);
   }
+  const improvement = live(el('p', null, 'owl-status'), a => {
+    const counter = a.identity?.improvement;
+    if (!counter) return '';
+    const count = improvementText(counter);
+    return 'Contador de melhoria · ' + count + (counter.easy ? ' · Fase fácil pode não avançar o contador' : '');
+  });
+  panel.append(improvement);
   const owl = live(el('p', null, 'owl-status'), a => {
     const blessing = a.identity?.owl;
     if (!blessing) return '';
@@ -552,7 +565,7 @@ function huntPanel(account) {
       details.append(el('p', 'Prioriza a fase liberada com mais espécies pendentes e fica nela até concluir o bestiário de todas elas.'));
     } else {
       details.append(el('p', 'Ao ativar, escolhe a fase que mais rende em ' + huntUnits[selected] +
-        ' e reavalia a cada 30 minutos.'));
+        ' e reavalia a cada minuto.'));
     }
     if (mode !== selected) {
       details.append(el('p', 'Ao ativar, o manager assume a troca de fases e desliga o avanço automático do jogo.'),
@@ -626,8 +639,39 @@ function upgradeSetting(account) {
     form.append(label);
     return input;
   };
+  let powerIdentity = account.identity || {};
+  const powerLabels = [];
+  function automaticPhase(input, key, value, text) {
+    const label = el('label', null, 'upgrade-auto');
+    const check = el('input');
+    check.type = 'checkbox';
+    check.checked = account.upgrade?.[key] === value;
+    if (check.checked) input.value = '';
+    input.disabled = check.checked;
+    const power = el('small', '', 'upgrade-power');
+    const refresh = () => {
+      const per = powerIdentity.perEpisode;
+      const chosen = input.value.trim() || (key === 'farmPhase' ? '7-5' : '');
+      const parts = chosen.split('-').map(Number);
+      const number = check.checked ? (key === 'farmPhase' ? powerIdentity.hunts?.gold?.phase : powerIdentity.maximum) :
+        key === 'phase' && !chosen ? powerIdentity.maximum : per && parts.length === 2 ? (parts[0] - 1) * per + parts[1] : null;
+      const data = powerIdentity.upgradePower?.[number - 1];
+      const name = number && per ? Math.ceil(number / per) + '-' + ((number - 1) % per + 1) : null;
+      power.textContent = data ? ' · ' + name + ' · Máx. ' + data.label + ' de poder · Referência da garantia ' + data.guaranteeLabel : ' · Poder indisponível';
+      return { number, data, name };
+    };
+    powerLabels.push(refresh);
+    check.onchange = () => { input.disabled = check.checked; refresh(); };
+    input.oninput = refresh;
+    label.append(check, el('span', text), power);
+    refresh();
+    form.append(label);
+    return check;
+  }
   const farmPhase = phaseField('farmPhase', 'Fase de farm das bags (opcional)', '7-5');
+  const gold = automaticPhase(farmPhase, 'farmPhase', 'gold', 'Fase que dá mais gold');
   const phase = phaseField('phase', 'Fase de destino da melhoria (opcional)', 'Última fase liberada');
+  const latest = automaticPhase(phase, 'phase', 'latest', 'A última liberada');
   let lastMaximum, lastPer;
   const updatePhases = a => {
     const { maximum, perEpisode } = a.identity || {};
@@ -643,24 +687,34 @@ function upgradeSetting(account) {
     }
   };
   updatePhases(account);
-  liveBindings.push(a => { if (form.isConnected) updatePhases(a); });
-  form.append(phases, el('p', 'Use o formato 8-3. Com os campos vazios, o farm acontece na 7-5 e a melhoria na última fase liberada.'));
+  liveBindings.push(a => { if (form.isConnected) { powerIdentity = a.identity || {}; updatePhases(a); powerLabels.forEach(refresh => refresh()); } });
+  form.append(phases, el('p', 'O farm por gold reavalia a melhor fase a cada minuto. ' +
+    'Use o formato 8-3 para fases fixas. Com os campos vazios, o farm acontece na 7-5 e a melhoria na última fase liberada.'));
   const active = account.huntMode === 'upgrade';
   const submit = el('button', active ? 'Salvar alterações' : 'Ativar Por Melhoria');
   submit.type = 'submit';
-  form.append(items, el('p', 'Digite dois nomes diferentes e trave os dois itens no jogo. ' +
-    'Escolha peças da mesma família, como duas armas, dois elmos ou duas armaduras, que o mesmo personagem possa equipar. ' +
-    'Quando aparecer “A próxima bag traz um item melhor”, o manager equipa o item a melhorar e vai à fase de destino. ' +
-    'A hunt usa apenas os dois itens informados e mantém o item a melhorar equipado até receber a melhoria. ' +
-    'Após a melhoria, volta à fase de farm. O avanço automático é desligado. ' +
+  form.append(items, el('p', 'Trave no jogo uma cópia sem tier de cada item. ' +
+    'Para usar a mesma peça nas duas fases, repita o nome nos dois campos. ' +
+    'Se usar peças diferentes, escolha itens da mesma família que o mesmo personagem possa equipar. ' +
+    'Quando faltar uma bag, o manager vai à fase de destino e equipa o item a melhorar. ' +
+    'Após a melhoria, volta ao farm. O avanço automático é desligado. ' +
     'Com o inventário automático ativo, a limpeza dos itens elegíveis ocorre quando a bolsa atinge metade da capacidade.'), submit);
   form.onsubmit = async event => {
     event.preventDefault();
     submit.disabled = true;
     try {
       const upgrade = { food: food.value.trim(), target: target.value.trim() };
-      if (farmPhase.value.trim()) upgrade.farmPhase = farmPhase.value.trim();
-      if (phase.value.trim()) upgrade.phase = phase.value.trim();
+      if (gold.checked) upgrade.farmPhase = 'gold';
+      else if (farmPhase.value.trim()) upgrade.farmPhase = farmPhase.value.trim();
+      if (latest.checked) upgrade.phase = 'latest';
+      else if (phase.value.trim()) upgrade.phase = phase.value.trim();
+      const limits = powerLabels.map(refresh => refresh()).filter(entry => entry.data);
+      const names = [upgrade.food, upgrade.target];
+      const above = (powerIdentity.locked || []).filter(item => names.some(name =>
+        name.toLowerCase() === item.name.toLowerCase()) &&
+        limits.some(entry => item.strength > entry.data.guarantee));
+      if (above.length && !await ask('O equipamento informado pode impedir a garantia em uma das fases. ' +
+          'Se houver outra peça na bolsa que mantenha a garantia, o manager poderá equipá-la temporariamente. Salvar mesmo assim?')) return;
       await run(() => api('accounts/' + account.id + '/update', { huntMode: 'upgrade', upgrade }));
     } finally { submit.disabled = false; }
   };
@@ -702,11 +756,12 @@ const historyFilter = document.querySelector('#history-filter');
 const historyPhase = document.querySelector('#history-phase');
 const historyEntries = document.querySelector('#history-entries');
 const actionLabels = {
-  legacy: 'Legacy Board',
+  legacy: 'Legacy Board', skills: 'Habilidades',
   fury: 'Fury', tier: 'Auto tier', event: 'Coleta de evento', stream_chest: 'Stream Chest', recovery: 'Reconexão',
   bestiary_lock: 'Bloqueio do avanço automático', bestiary_phase: 'Troca de fase do bestiário',
   hunt_exp: 'Hunt por EXP', hunt_gold: 'Hunt por Gold', hunt_bag: 'Hunt por Bag',
   owl: 'Bênção da Coruja',
+  bags_improvement: 'Contador de melhoria', bags_drop: 'Queda de bag',
   bags_open: 'Abertura de bags', bags_skip: 'Pular animação', bags_equip: 'Equipar recomendados', bags_keep: 'Guardar itens',
   bags_sell: 'Venda', bags_dismantle: 'Desmanche', settings: 'Configuração alterada',
   open_browser: 'Abrir navegador', login_browser: 'Login manual'
@@ -720,13 +775,14 @@ function phaseDuration(seconds) {
 const terminalOutput = document.querySelector('#terminal-output');
 const terminalFollow = document.querySelector('#terminal-follow');
 let terminalSignature = '', terminalBusy = false;
-function terminalLine(row) {
-  const time = new Date(row.at).toLocaleString('pt-BR');
-  const prefix = '[' + time + '] [' + row.account + '] ';
-  if (row.type === 'clear') return prefix + 'CLEAR · ' + phaseLabel(row.phase, row.perEpisode, row) +
-    ' · ' + phaseDuration(row.durationSeconds);
+function actionDetails(row) {
   const d = row.details || {}, parts = [];
   if (d.phase != null) parts.push(phaseLabel(d.phase, d.perEpisode, d));
+  if (row.action === 'bags_improvement') {
+    parts.push(improvementText(d));
+    if (Number.isSafeInteger(d.count)) parts.push(d.count + ' bags sem melhoria');
+  }
+  if (row.action === 'bags_drop' && d.bagId != null) parts.push('Bag #' + d.bagId);
   if (d.hero) parts.push(d.hero + (d.slot != null ? ' · Espaço ' + (d.slot + 1) : ''));
   if (d.tier != null) parts.push('Tier anterior ' + d.tier);
   if (d.points != null) parts.push(d.points + ' pontos');
@@ -737,6 +793,14 @@ function terminalLine(row) {
   if (d.method) parts.push(d.method);
   if (d.fields?.length) parts.push(d.fields.join(', '));
   if (d.reason) parts.push(d.reason);
+  return parts;
+}
+function terminalLine(row) {
+  const time = new Date(row.at).toLocaleString('pt-BR');
+  const prefix = '[' + time + '] [' + row.account + '] ';
+  if (row.type === 'clear') return prefix + 'CLEAR · ' + phaseLabel(row.phase, row.perEpisode, row) +
+    ' · ' + phaseDuration(row.durationSeconds);
+  const parts = actionDetails(row);
   return prefix + 'MANAGER · ' + (actionLabels[row.action] || row.action) + ' · ' + row.status +
     (parts.length ? ' · ' + parts.join(' · ') : '');
 }
@@ -795,18 +859,7 @@ async function refreshHistory() {
         : 'Manager · ' + (actionLabels[row.action] || row.action) + ' · ' + row.status;
       entry.append(el('strong', title), el('p', time + (row.type === 'clear'
         ? ' · ' + phaseDuration(row.durationSeconds) + (row.first ? ' · Primeira vitória' : '') : '')));
-      const d = row.details || {}, parts = [];
-      if (d.phase != null) parts.push(phaseLabel(d.phase, d.perEpisode, d));
-      if (d.hero) parts.push(d.hero + (d.slot != null ? ' · Espaço ' + (d.slot + 1) : ''));
-      if (d.tier != null) parts.push('Tier anterior ' + d.tier);
-      if (d.points != null) parts.push(d.points + ' pontos');
-      if (d.moedas != null) parts.push(huntNumber.format(d.moedas) + ' moedas');
-      if (d.saved > 0) parts.push(huntNumber.format(d.saved) + ' gold poupados');
-      if (d.seconds != null) parts.push(Math.ceil(d.seconds / 60) + ' min restantes');
-      if (d.type) parts.push(d.type);
-      if (d.method) parts.push(d.method);
-      if (d.fields?.length) parts.push(d.fields.join(', '));
-      if (d.reason) parts.push(d.reason);
+      const parts = actionDetails(row);
       if (parts.length) entry.append(el('p', parts.join(' · ')));
       historyEntries.append(entry);
     }
@@ -956,7 +1009,10 @@ function lootPanel(account) {
     }
     for (const item of view.items) {
       const pick = el('button', item.name + ' · ' + item.grade, 'secondary'); pick.type = 'button';
-      pick.onclick = () => void selectItem(item);
+      pick.onclick = () => {
+        void selectItem(item);
+        output.scrollIntoView?.({ block: 'start', behavior: 'smooth' });
+      };
       output.append(pick);
     }
   }
@@ -970,7 +1026,81 @@ function lootPanel(account) {
     } catch (error) { view.message = error.message; }
     finally { submit.disabled = false; draw(); }
   };
-  panel.append(form, output); draw(); return panel;
+  const browser = view.browser ||= { grade: '', slot: '', items: [] };
+  const explorer = el('section', null, 'loot-explorer');
+  let browseSequence = 0;
+  const filterButton = (name, action, selected) => {
+    const pick = el('button', name, selected ? 'selected' : 'secondary');
+    pick.type = 'button'; pick.setAttribute('aria-pressed', String(selected)); pick.onclick = action;
+    return pick;
+  };
+  function drawBrowser() {
+    explorer.replaceChildren(el('h3', 'Explorar equipamentos'));
+    if (browser.message) explorer.append(el('p', browser.message, 'section-help'));
+    if (!browser.grades) {
+      if (!browser.loading) explorer.append(button('Carregar catálogo', () => void loadCatalog()));
+      return;
+    }
+    const grades = el('div', null, 'inventory-grade-buttons');
+    grades.setAttribute('role', 'group'); grades.setAttribute('aria-label', 'Grade de equipamento');
+    explorer.append(el('p', 'Escolha a grade'), grades);
+    for (const grade of browser.grades) {
+      const pick = filterButton(grade.name, () => {
+        browseSequence++; browser.grade = grade.id; browser.slot = ''; browser.items = [];
+        browser.message = ''; drawBrowser();
+      }, browser.grade === grade.id);
+      pick.style.setProperty('--grade-color', grade.color || '#d0d0d0');
+      grades.append(pick);
+    }
+    if (!browser.grade) return;
+    const slots = el('div', null, 'loot-filters');
+    explorer.append(el('p', 'Escolha a parte do equipamento'), slots);
+    for (const slot of browser.slots) {
+      const pick = filterButton(slot.name, () => {
+        browser.slot = slot.id; browser.items = []; void loadItems();
+      }, browser.slot === slot.id);
+      slots.append(pick);
+    }
+    if (!browser.slot) return;
+    const grid = el('div', null, 'loot-grid');
+    for (const item of browser.items) {
+      const pick = el('button', null, 'loot-card'); pick.type = 'button';
+      if (item.image) {
+        const image = el('img'); image.src = item.image; image.alt = ''; image.loading = 'lazy'; pick.append(image);
+      }
+      pick.append(el('span', item.name));
+      pick.onclick = () => {
+        void selectItem(item);
+        output.scrollIntoView?.({ block: 'start', behavior: 'smooth' });
+      };
+      grid.append(pick);
+    }
+    explorer.append(grid);
+    if (browser.loaded && !browser.items.length) explorer.append(el('p', 'Nenhum item nesta grade e parte.'));
+  }
+  async function loadCatalog() {
+    browser.loading = true; browser.message = 'Carregando catálogo…'; drawBrowser();
+    try {
+      const result = await api('accounts/' + account.id + '/loot', { catalog: true });
+      if (!Array.isArray(result.grades) || !Array.isArray(result.slots)) throw new Error('Catálogo indisponível.');
+      browser.grades = result.grades; browser.slots = result.slots; browser.message = '';
+    } catch (error) { browser.message = error.message; }
+    finally { browser.loading = false; drawBrowser(); }
+  }
+  async function loadItems() {
+    const sequence = ++browseSequence;
+    browser.loaded = false; browser.message = 'Carregando equipamentos…'; drawBrowser();
+    try {
+      const result = await api('accounts/' + account.id + '/loot',
+        { catalog: true, grade: browser.grade, slot: browser.slot });
+      if (sequence !== browseSequence) return;
+      browser.items = result.items || []; browser.message = ''; browser.loaded = true;
+    } catch (error) { if (sequence !== browseSequence) return; browser.message = error.message; }
+    drawBrowser();
+  }
+  panel.append(form, explorer, output); draw();
+  if (!browser.grades && !browser.loading) void loadCatalog(); else drawBrowser();
+  return panel;
 }
 const accountNav = document.querySelector('#account-nav');
 function renderNavigation(accounts) {
@@ -1043,7 +1173,7 @@ function renderWorkspace() {
   }, 'danger'));
   head.append(title, headActions); panel.append(head);
   const tabs = el('nav', null, 'workspace-tabs'); tabs.setAttribute('aria-label', 'Seções da conta');
-  for (const [key, label] of [['automations', 'Automações'], ['hunt', 'Hunt'], ['heroes', 'Personagens'], ['loot', 'Busca de loot'], ['legacy', 'Legacy Board'], ['account', 'Gerenciar conta']]) {
+  for (const [key, label] of [['automations', 'Automações'], ['hunt', 'Hunt'], ['heroes', 'Personagens'], ['loot', 'Busca de loot'], ['legacy', 'Legacy Board'], ['skills', 'Habilidades'], ['account', 'Gerenciar conta']]) {
     const tab = el('button', label, key === activeTab ? 'active' : '');
     tab.type = 'button'; if (key === activeTab) tab.setAttribute('aria-current', 'page');
     tab.onclick = () => { activeTab = key; previous = ''; renderWorkspace(); };
@@ -1086,6 +1216,8 @@ function renderWorkspace() {
     content.append(lootPanel(account));
   } else if (activeTab === 'legacy') {
     content.append(legacyPanel(account));
+  } else if (activeTab === 'skills') {
+    content.append(skillsPanel(account));
   } else {
     content.append(el('h3', 'Acesso e cadastro'), el('p', 'Navegador da conta: ' + browserName, 'section-help'));
     const actions = el('div', null, 'actions');

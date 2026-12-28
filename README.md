@@ -22,7 +22,7 @@ O cartão da conta mostra a hunt atual e as melhores fases desbloqueadas para XP
 
 O manager exibe a posição da fase dentro do episódio. Por exemplo, a fase 66 aparece como **Episódio 7 · Fase 6** quando há dez fases por episódio.
 
-Na aba **Hunt**, selecione **Por EXP**, **Por Gold** ou **Por Bag** e clique em **Ativar** para o modo escolhido. O manager desliga o avanço automático do jogo, escolhe a fase com maior rendimento para o objetivo e repete a avaliação a cada 30 minutos. A escolha fica salva por conta e a avaliação começa novamente ao abrir o manager. **Por Bestiário** usa a rota de abates descrita abaixo. Só um modo pode ficar ativo por conta. **Desativar hunt** encerra as trocas automáticas do manager.
+Na aba **Hunt**, selecione **Por EXP**, **Por Gold** ou **Por Bag** e clique em **Ativar** para o modo escolhido. O manager desliga o avanço automático do jogo, escolhe a fase com maior rendimento para o objetivo e repete a avaliação a cada minuto. A escolha fica salva por conta e a avaliação começa novamente ao abrir o manager. **Por Bestiário** usa a rota de abates descrita abaixo. Só um modo pode ficar ativo por conta. **Desativar hunt** encerra as trocas automáticas do manager.
 
 ## Bênção da Coruja
 
@@ -40,7 +40,7 @@ Em **Automações**, escolha **Vender** ou **Desmanchar** em **Ação do invent�
 
 Em **Regras do inventário**, escolha a ação e procure os itens pelo nome ou ID. **Não vender** e **Não desmanchar** protegem todas as cópias do item naquela ação. A grade selecionada protege também as superiores. A lista é salva automaticamente e pode ser copiada para a outra ação.
 
-A limpeza inclui itens recomendados e cópias de peças equipadas, inclusive as usadas no Auto tier. Para reservar uma cópia, trave-a no jogo ou inclua o modelo na lista de proteção. O jogo preserva itens únicos. Na hunt por melhoria, o manager também preserva os dois itens configurados.
+A limpeza automática só inclui itens de Tier 0, mesmo quando são recomendados ou cópias de peças equipadas. Itens com tier só podem ser vendidos ou desmanchados manualmente no jogo. De épico para cima, a limpeza preserva todas as peças com três slots abertos. Uma peça com dois slots só entra no lote se outra cópia de dois slots do mesmo modelo e de maior força estiver na bolsa. Empates são preservados. Para reservar uma cópia, trave-a no jogo ou inclua o modelo na lista de proteção. O jogo preserva itens únicos. Na hunt por melhoria, use peças travadas e sem tier. Repita o nome nos dois campos para manter a mesma peça equipada durante as mudanças de fase. Marque **Fase que dá mais gold** para reavaliar o farm a cada minuto. Com **A última liberada**, o destino da melhoria acompanha a fase mais alta disponível ao iniciar cada ciclo.
 
 Configure **Abrir ao acumular** por conta. O valor inicial é 20 bags. Ao atingir o limite, o manager abre as bags disponíveis e processa os itens elegíveis em lotes. Também inicia a limpeza quando a bolsa alcança 50% da capacidade, mesmo com bags na fila.
 

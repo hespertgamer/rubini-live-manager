@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { skillsExpression } from './skills.js';
 import { legacyExpression, planRedistribution } from './legacy-apply.js';
 import { findProfilePages, inspectProfileTargets, evaluatePage, openProfile, openLoginProfile, isProfileRunning, discoverBrowserProfiles } from './chrome.js';
 import { gameWatcherExpression } from './fury-action.js';
@@ -36,9 +37,11 @@ export class FuryMonitor {
     this.states = new Map();
     this.busy = new Set();
     this.bagBusy = new Set();
+    this.savingHunt = new Set();
     this.tierMigrated = new Set();
     this.legacyBusy = new Set();
     this.legacyPlans = new Map();
+    this.skillPlans = new Map();
     this.bagCycles = new Map();
     this.recovery = new RecoveryMonitor({ onAttempt: (id, method, status) =>
       this.logAction(id, 'recovery', status, { method }) });
@@ -74,6 +77,7 @@ export class FuryMonitor {
       this.eventPages.delete(id);
       this.bagCycles.delete(id);
       this.legacyPlans.delete(id);
+      this.skillPlans.delete(id);
       this.recovery.clear(id);
       return { ok: true };
     } finally { this.removing.delete(id); }
@@ -115,10 +119,82 @@ export class FuryMonitor {
     if (!this.states.has(id)) this.states.set(id, { status: 'Aguardando navegador', clicks: 0, lastClick: null, identity: null });
     return this.states.get(id);
   }
+  async recordImprovement(id, identity) {
+    const remaining = identity.improvement?.remaining;
+    if (!this.history || !Number.isSafeInteger(remaining) || remaining < 1) return;
+    const state = this.state(id);
+    const previous = state.lastImprovementCount;
+    const { count, available } = identity.improvement;
+    if (previous === remaining && count === state.lastImprovementRaw && available === state.lastImprovementAvailable) return;
+    const details = { remaining, phase: identity.hunts?.current ?? identity.improvement.phase,
+      perEpisode: identity.perEpisode, count, available };
+    if (previous != null) details.previous = previous;
+    try {
+      await this.history.action(id, 'bags_improvement', previous == null ? 'leitura' : 'atualizado', details);
+      state.lastImprovementCount = remaining;
+      state.lastImprovementRaw = count;
+      state.lastImprovementAvailable = available;
+    } catch (error) { state.historyError = 'Falha ao salvar histórico: ' + error.message; }
+  }
   async logAction(id, action, status = 'ok', details = {}) {
     if (!this.history) return;
     try { await this.history.action(id, action, status, details); }
     catch (error) { this.state(id).historyError = 'Falha ao salvar histórico: ' + error.message; }
+  }
+  async skills(id, request) {
+    const account = this.store.get(id);
+    const page = this.eventPages.get(id);
+    const nickname = account.gameNickname;
+    if (!page || !nickname || this.removing.has(id) || this.legacyBusy.has(id) || this.busy.has('open:' + id))
+      throw new Error('Conecte a conta e aguarde o término das operações em andamento.');
+    const plan = this.skillPlans.get(id);
+    const action = request.action;
+    if (action === 'simulate') {
+      const { build } = request;
+      const response = await evaluatePage(page, skillsExpression(nickname, { action, build }),
+        { awaitPromise: true, timeout: 45000 });
+      if (!response?.ok) throw new Error(response?.reason || 'Simulação indisponível.');
+      if (page !== this.eventPages.get(id)) throw new Error('A sessão mudou. Simule novamente.');
+      const simulation = randomUUID();
+      this.skillPlans.set(id, { simulation, page, nickname, result: response.result });
+      const { signature, ...visible } = response.result;
+      return { ...visible, simulation };
+    }
+    if (!plan || plan.page !== page || plan.nickname !== nickname || plan.simulation !== request.simulation ||
+        !['quote', 'apply'].includes(action)) throw new Error('Simule novamente com a conta conectada.');
+    const swap = request.swap === true;
+    if (action === 'apply' && (!plan.quote || plan.quote !== request.quote || plan.swap !== swap))
+      throw new Error('Confirmação expirada. Simule novamente.');
+    const applying = action === 'apply';
+    if (applying) {
+      this.skillPlans.delete(id);
+      this.legacyBusy.add(id);
+    }
+    try {
+      if (applying) await this.waitForAccount(id, page);
+      const response = await evaluatePage(page, skillsExpression(nickname, { action, plan: plan.result, swap }),
+        { awaitPromise: true, timeout: applying ? 120000 : 15000 });
+      if (applying) await this.logAction(id, 'skills', response?.ok ? 'ok' : 'interrompido',
+        { build: plan.result.build, completed: response?.completed,
+          ...(swap && { incoming: plan.result.suggestion.incoming, outgoing: plan.result.suggestion.outgoing }) });
+      if (!response?.ok) throw new Error(response?.reason || 'Não foi possível confirmar a distribuição.');
+      if (applying) return response;
+      if (this.skillPlans.get(id) !== plan) throw new Error('A simulação mudou.');
+      plan.swap = swap;
+      plan.quote = randomUUID();
+      return { ...response, quote: plan.quote };
+    } finally {
+      if (applying) this.legacyBusy.delete(id);
+    }
+  }
+  async waitForAccount(id, page) {
+    const deadline = Date.now() + 10000;
+    while (this.busy.has(id) || this.bagBusy.has(id) || this.hunt.busy.has(id) ||
+           this.eventBusy.has(id) || this.chestBusy.has(id)) {
+      if (Date.now() >= deadline) throw new Error('Conta em operação. Simule novamente em instantes.');
+      await new Promise(resolve => setTimeout(resolve, 100));
+    }
+    if (this.eventPages.get(id) !== page) throw new Error('A sessão mudou. Simule novamente.');
   }
   rememberLegacy(id, board, order, keep) {
     const account = this.store.get(id);
@@ -163,13 +239,7 @@ export class FuryMonitor {
     this.legacyPlans.delete(id);
     this.legacyBusy.add(id);
     try {
-      const deadline = Date.now() + 10000;
-      while (this.busy.has(id) || this.bagBusy.has(id) || this.hunt.busy.has(id) ||
-             this.eventBusy.has(id) || this.chestBusy.has(id)) {
-        if (Date.now() >= deadline) throw new Error('Conta em operação. Simule novamente em instantes.');
-        await new Promise(resolve => setTimeout(resolve, 100));
-      }
-      if (this.eventPages.get(id) !== plan.page) throw new Error('A sessão mudou. Simule novamente.');
+      await this.waitForAccount(id, plan.page);
       const request = { board: plan.board, target: plan.target, steps: choice.steps, cost: choice.cost,
         price: options.price, resetPrice: options.reset.cost };
       let result;
@@ -215,8 +285,12 @@ export class FuryMonitor {
     if (!nickname) throw new Error('Conecte a conta para consultar o catálogo.');
     const query = typeof request?.query === 'string' ? request.query.trim().slice(0, 80) : '';
     const itemId = typeof request?.itemId === 'string' ? request.itemId.slice(0, 120) : undefined;
+    const catalog = request?.catalog === true;
+    const grade = catalog && typeof request.grade === 'string' ? request.grade.slice(0, 80) : undefined;
+    const slot = catalog && typeof request.slot === 'string' ? request.slot.slice(0, 80) : undefined;
     for (const page of await findProfilePages(this.profile(id), account.browser)) {
-      const result = await evaluatePage(page, lootExpression(nickname, { query, itemId, grades: request?.grades === true }), { timeout: 15000 });
+      const result = await evaluatePage(page, lootExpression(nickname, { query, itemId,
+        grades: request?.grades === true, catalog, grade, slot }), { awaitPromise: true, timeout: 30000 });
       if (result?.ok) return result;
     }
     if (request?.grades === true) return { ok: true, grades: gradeCatalog() };
@@ -266,14 +340,25 @@ export class FuryMonitor {
     let cycle = this.bagCycles.get(id);
     if (!cycle) { cycle = { phase: 'idle', halted: false }; this.bagCycles.set(id, cycle); }
     let attemptedAction = null;
+    let inventory;
     try {
       if (cycle.phase === 'animation' && cycle.animationDeadline < Date.now())
         throw new Error('A animação demorou além do esperado. Revise a abertura.');
       const rules = account.inventoryRules?.[mode];
       const upgrade = huntMode(account) === 'upgrade' ? account.upgrade : null;
-      const inventory = await evaluatePage(page, bagExpression('inspect', [], rules, upgrade), { awaitPromise: true });
+      inventory = await evaluatePage(page, bagExpression('inspect', [], rules, upgrade), { awaitPromise: true });
       if (cycle.halted) {
         state.bags = { status: cycle.error, halted: true }; return;
+      }
+      if (cycle.retryOpen) {
+        if (!inventory.ok || inventory.busy || Date.now() < cycle.retryOpen.at) return;
+        if (inventory.firstBagId !== cycle.retryOpen.firstBagId || inventory.summaryOpen) {
+          cycle.phase = 'dispose';
+          cycle.retried = false;
+        } else {
+          cycle.retried = true;
+        }
+        delete cycle.retryOpen;
       }
       const step = nextBagStep(cycle, inventory, account.bagThreshold ?? DEFAULT_BAG_THRESHOLD, mode, !!upgrade);
       state.bags = { status: step.status, count: inventory.count ?? null };
@@ -288,15 +373,28 @@ export class FuryMonitor {
       attemptedAction = step.action;
       const result = await evaluatePage(page, bagExpression(step.action, [], rules, upgrade), { awaitPromise: true, timeout: 32000 });
       if (result?.tierPending) return;
+      if (result?.waitingForBatch) {
+        state.bags.status = 'Aguardando disponibilidade de Abrir todas.';
+        cycle.phase = 'idle';
+        return;
+      }
       if (!result?.ok) throw new Error(result?.reason || 'Operação recusada.');
       await this.logAction(id, 'bags_' + step.action, result.skipped ? 'sem alteração' : 'ok');
       if (step.action === 'open') {
+        cycle.retried = false;
+        if (result.skipClicked) await this.logAction(id, 'bags_skip', 'ok');
         cycle.phase = 'animation';
         cycle.animationDeadline = Date.now() + 45000;
       }
-      if (step.action === 'keep') cycle.phase = 'dispose';
+      if (result.keepClicked) await this.logAction(id, 'bags_keep', 'ok');
+      if (step.action === 'keep' || result.keepClicked) cycle.phase = 'dispose';
     } catch (error) {
-      if (attemptedAction) await this.logAction(id, 'bags_' + attemptedAction, 'falhou ou incerto');
+      if (attemptedAction) await this.logAction(id, 'bags_' + attemptedAction, 'falhou ou incerto', { reason: error.message });
+      if (attemptedAction === 'open' && !cycle.retried && inventory?.firstBagId != null) {
+        cycle.retryOpen = { firstBagId: inventory.firstBagId, at: Date.now() + 3000 };
+        state.bags = { status: 'Conferindo a fila após falha na abertura.' };
+        return;
+      }
       cycle.halted = true;
       cycle.error = 'Bags pausadas · ' + error.message + ' Desative e ative após revisar a bolsa.';
       state.bags = { status: cycle.error, halted: true };
@@ -345,12 +443,12 @@ export class FuryMonitor {
         this.tierMigrated.add(id);
         settings.attempts = account.tierAttempts || [];
       }
-      const result = await evaluatePage(page, combatExpression(settings));
       if (upgrade || state.hunt?.mode === 'upgrade') {
         const status = await evaluatePage(page, upgradeWatcherExpression(upgrade, settings.nickname))
           .catch(error => 'Melhoria · ' + error.message);
         if (upgrade) state.hunt = { mode: 'upgrade', status };
       }
+      const result = await evaluatePage(page, combatExpression(settings));
       if (selections?.length) {
         state.tier = { ...state.tier, status: result.tierStatus || 'Aguardando equipamento.' };
       }
@@ -495,7 +593,7 @@ export class FuryMonitor {
     finally { this.busy.delete('open:' + id); }
   }
   async tick(id) {
-    if (this.removing.has(id) || this.legacyBusy.has(id)) return;
+    if (this.removing.has(id) || this.legacyBusy.has(id) || this.savingHunt.has(id)) return;
     if (this.busy.has(id) || this.busy.has('open:' + id)) return;
     this.busy.add(id);
     const state = this.state(id);
@@ -528,6 +626,7 @@ export class FuryMonitor {
       }
       if (!account.gameNickname) await this.store.importSession(this.profile(id), identity.nickname, account.browser);
       state.identity = identity;
+      await this.recordImprovement(id, identity);
       if (this.eventPages.get(id) !== page) this.stopGame(id);
       this.eventPages.set(id, page);
       await this.syncGame(id);

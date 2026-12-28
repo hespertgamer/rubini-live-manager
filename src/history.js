@@ -82,14 +82,14 @@ export function clearHistoryBridge(action, nickname, acknowledgement = null) {
   if (!game?.N?.fases || !Array.isArray(ri.ouvintesDeEvento)) return null;
   const key = '__rubiniClearHistory';
   let observer = globalThis[key];
-  if (!observer || observer.game !== game || observer.version !== 2) {
+  if (!observer || observer.game !== game || observer.version !== 3) {
     const previous = observer?.game === game ? observer : null;
     if (observer) {
       clearTimeout(observer.timer);
       const i = observer.listeners.indexOf(observer.listener);
       if (i >= 0) observer.listeners.splice(i, 1);
     }
-    observer = { version: 2, game, listeners: ri.ouvintesDeEvento,
+    observer = { version: 3, game, listeners: ri.ouvintesDeEvento,
       entries: previous?.entries || [], seq: previous?.seq || 0,
       phase: game.e?.fase?.atual ?? null, started: null,
       session: previous?.session || Date.now() + '-' + Math.random() };
@@ -98,6 +98,18 @@ export function clearHistoryBridge(action, nickname, acknowledgement = null) {
       const now = Date.now();
       if (event.tipo === 'fase_trocou' && Number.isSafeInteger(event.fase)) {
         observer.phase = event.fase; observer.started = now; return;
+      }
+      if (event.tipo === 'bag' && Number.isSafeInteger(event.bag?.fase)) {
+        const bag = event.bag;
+        const limit = game.N.bag?.melhora_garantida_depois_de;
+        const count = game.e?.bags_sem_melhora;
+        if (!bag.melhora && !(Number.isSafeInteger(limit) && limit > 0 && count > limit)) return;
+        const seq = ++observer.seq;
+        observer.entries.push({ id: observer.session + ':' + seq, seq, at: new Date(now).toISOString(),
+          type: 'action', action: 'bags_drop', status: bag.melhora ? 'melhoria confirmada' : 'sem melhoria garantida',
+          details: { phase: bag.fase, perEpisode: game.N.fases.por_regiao, bagId: bag.id, count } });
+        if (observer.entries.length > 5000) observer.entries.shift();
+        return;
       }
       if (event.tipo !== 'fase_vencida' || !Number.isSafeInteger(event.fase)) return;
       const phase = event.fase, per = game.N.fases.por_regiao, seq = ++observer.seq;

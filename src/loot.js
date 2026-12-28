@@ -71,6 +71,47 @@ export function lootBridge(nickname, request, calculate, gradeOf = itemGrade, ca
   const items = game?.config?.itens?.itens, heroes = game?.v?.em_campo;
   if (!Array.isArray(items)) return { ok: false, reason: 'Catálogo indisponível.' };
   if (request?.grades === true) return { ok: true, grades: catalogOf(game) };
+  if (request?.catalog === true) {
+    const labels = { arma: 'Arma', amuleto: 'Amuleto', anel: 'Anel', capacete: 'Capacete',
+      armadura: 'Armadura', calca: 'Calça', bota: 'Bota', escudo: 'Escudo' };
+    const grades = catalogOf(game);
+    const slots = (game.N?.equipamento?.espacos || []).map(slot =>
+      ({ id: slot.nome, name: labels[slot.nome] || slot.nome }));
+    if (!request.grade && !request.slot) return { ok: true, grades, slots };
+    if (!grades.some(g => g.id === request.grade) || !slots.some(s => s.id === request.slot))
+      return { ok: false, reason: 'Grau ou equipamento inválido.' };
+    const matches = items.filter(item => gradeOf(item) === request.grade && item.espaco === request.slot);
+    // The game supplies the artwork path for each catalog entry.
+    return (async () => {
+      const art = win.RI_ARTE?.equipamentos?.icones || {};
+      const rows = [];
+      for (let start = 0; start < matches.length; start += 8) {
+        const batch = await Promise.all(matches.slice(start, start + 8).map(async item => {
+          let image = null;
+          const path = art[item.peca]?.src;
+          try {
+            if (typeof path === 'string') {
+              const url = new URL(path, win.location.href);
+              if (url.origin === location.origin && /^\/assets\/rubinot-cliente\/equipamentos\/[a-z0-9_-]+\.png$/i.test(url.pathname)) {
+                const response = await win.fetch(url.href);
+                if (response.ok) {
+                  const bytes = new Uint8Array(await response.arrayBuffer());
+                  if (bytes.length <= 262144) {
+                    let binary = '';
+                    for (const byte of bytes) binary += String.fromCharCode(byte);
+                    image = 'data:image/png;base64,' + btoa(binary);
+                  }
+                }
+              }
+            }
+          } catch { /* Keep the item visible if its artwork is unavailable. */ }
+          return { id: item.id, name: item.nome, grade: request.grade, slot: item.espaco, image };
+        }));
+        rows.push(...batch);
+      }
+      return { ok: true, items: rows };
+    })();
+  }
   if (typeof request?.itemId === 'string') {
     if (!Array.isArray(heroes) || !heroes.length || !motor?.chancesDeGrade ||
         !motor?.escolheItemDoCatalogo || !game?.N?.hunts)

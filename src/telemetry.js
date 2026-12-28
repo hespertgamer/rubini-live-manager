@@ -1,47 +1,11 @@
+import { upgradePower } from './upgrade-power.js';
 import { furyFrame } from './fury-action.js';
 import { findFuryButton } from './fury.js';
 import { readLegacy } from './legacy.js';
 import { lockedItems } from './upgrade-hunt.js';
+import { bestHunts, improvementCounter } from './hunt-rates.js';
 
-// Use the same per-minute rates as the game stats, with the current party and bonuses.
-export function bestHunts(game, motor) {
-  const { N, e, v } = game || {};
-  const current = v?.fase?.atual;
-  const maximum = e?.fase?.maxima;
-  const perEpisode = N?.fases?.por_regiao;
-  const frenzy = e?.frenesi / N?.frenesi?.maximo;
-  const stats = v?.ritmo;
-  if (!motor?.ritmoDaFase || !v?.time || current !== e?.fase?.atual || !Number.isSafeInteger(perEpisode) || perEpisode < 1 ||
-      !Number.isSafeInteger(maximum) || !Number.isSafeInteger(current) || current < 1 || current > maximum ||
-      !Number.isFinite(e.frenesi) || !Number.isFinite(frenzy) || !stats) return null;
-
-  const metrics = [
-    ['exp', 'xp', 1 + stats.bonus_de_xp],
-    ['gold', 'moedas', 1 + stats.bonus_de_moedas],
-    ['bag', 'bags', 1]
-  ];
-  const hunts = { current };
-  for (const [mode, field, multiplier] of metrics) {
-    const rate = stats[field];
-    if (Number.isFinite(rate) && Number.isFinite(multiplier))
-      hunts[mode] = { phase: current, rate, currentRate: rate };
-  }
-  for (let phase = 1; phase <= maximum; phase++) {
-    if (phase === current) continue;
-    const raw = motor.ritmoDaFase(N, v.time, phase, frenzy);
-    for (const [mode, field, multiplier] of metrics) {
-      const best = hunts[mode];
-      if (!best) continue;
-      const rate = raw[field] * multiplier;
-      if (!Number.isFinite(rate)) delete hunts[mode];
-      else if (rate > best.rate) {
-        best.phase = phase;
-        best.rate = rate;
-      }
-    }
-  }
-  return hunts;
-}
+export { bestHunts };
 
 // Read-only snapshot of the public account label and heroes deployed in the game.
 export function readGameIdentity(frame) {
@@ -77,9 +41,13 @@ export function readGameIdentity(frame) {
   const ri = frame?.contentWindow?.RI;
   const locked = lockedItems(game?.v).filter(item => item.nome);
   if (locked.length) identity.locked = locked.map(item => ({
-    name: item.nome, power: ri?.poder?.(item.forca) ?? item.forca, hero: item.dono,
+    name: item.nome, power: ri?.poder?.(item.forca) ?? item.forca, strength: item.forca, hero: item.dono,
     family: item.espaco_nome || slots?.[item.espaco]?.nome
   }));
+  const counter = improvementCounter(game || {}, game?.e, game?.v);
+  if (counter) identity.improvement = { remaining: counter.faltam, phase: game.e?.fase?.atual,
+    count: game.e?.bags_sem_melhora, available: counter.vale,
+    easy: game.v?.bags?.melhora_garantida?.fase_facil === true };
   const legacy = readLegacy(game);
   if (legacy) identity.legacy = legacy;
   const shop = game?.v?.bencaos;
@@ -88,6 +56,16 @@ export function readGameIdentity(frame) {
     price: owl.preco, reason: owl.motivo };
   if (Number.isSafeInteger(game?.N?.fases?.por_regiao)) identity.perEpisode = game.N.fases.por_regiao;
   if (Number.isSafeInteger(game?.e?.fase?.maxima)) identity.maximum = game.e.fase.maxima;
+  const motor = frame?.contentWindow?.MotorRubiniIdle;
+  if (identity.maximum && motor) {
+    try {
+      identity.upgradePower = Array.from({ length: identity.maximum }, (_, i) => {
+        const power = upgradePower(game.N, motor, i + 1);
+        return power && { ...power, label: ri?.poder?.(power.maximum) ?? power.maximum,
+          guaranteeLabel: ri?.poder?.(power.guarantee) ?? power.guarantee };
+      });
+    } catch { /* The game may still be loading. */ }
+  }
   try {
     const hunts = bestHunts(game, frame?.contentWindow?.MotorRubiniIdle);
     if (hunts) identity.hunts = hunts;
@@ -96,7 +74,9 @@ export function readGameIdentity(frame) {
 }
 
 export const identityExpression = `(() => {
+  const upgradePower = ${upgradePower.toString()};
   const lockedItems = ${lockedItems.toString()};
+  const improvementCounter = ${improvementCounter.toString()};
   const bestHunts = ${bestHunts.toString()};
   const readLegacy = ${readLegacy.toString()};
   return (${readGameIdentity.toString()})();
@@ -111,7 +91,9 @@ export function mapGameScreen(findFuryButton, frame) {
 }
 
 export const gameTelemetryExpression = `(() => {
+  const upgradePower = ${upgradePower.toString()};
   const lockedItems = ${lockedItems.toString()};
+  const improvementCounter = ${improvementCounter.toString()};
   const bestHunts = ${bestHunts.toString()};
   const readLegacy = ${readLegacy.toString()};
   const frame = (${furyFrame.toString()})();

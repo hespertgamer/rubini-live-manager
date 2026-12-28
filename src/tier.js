@@ -48,12 +48,17 @@ export function inspectTier(game, motor, selections) {
     const diagnostic = { hero, slot };
     diagnostics.push(diagnostic);
     const cycle = upgrade?.upgradeCycle;
-    if (upgrade?.upgradePending || (cycle?.game === game && cycle.hero === hero && cycle.slot === slot)) {
+    if (upgrade?.upgradePending || upgrade?.skillPending || (cycle?.game === game && cycle.hero === hero && cycle.slot === slot)) {
       diagnostic.reason = 'Espaço reservado para o ciclo de melhoria';
       continue;
     }
     const raw = game.e.herois[hero]?.equip?.[slot], item = game.v.herois[hero]?.equip?.[slot]?.item;
     if (!raw || !item || raw.id !== item.id) { diagnostic.reason = 'Equipamento indisponível'; continue; }
+    const huntNames = [upgrade?.upgrade?.food, upgrade?.upgrade?.target];
+    if (item.travado && item.tier === 0 && huntNames.some(name => name?.toLowerCase() === item.nome?.toLowerCase())) {
+      diagnostic.reason = 'Peça reservada para a hunt por melhoria';
+      continue;
+    }
     diagnostic.tier = item.tier;
     diagnostic.name = item.nome;
     if (item.tier >= 10) { diagnostic.reason = 'Tier 10 atingido'; continue; }

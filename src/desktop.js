@@ -52,10 +52,11 @@ if (!app.requestSingleInstanceLock()) {
       }
       if (route === 'discovery/scan' && body && typeof body === 'object') return monitor.discover();
       if (route === 'accounts' && body && typeof body === 'object') return store.create(body.displayName);
-      const match = typeof route === 'string' && /^accounts\/([a-f0-9-]+)\/(open|login|update|remove|history|loot|legacy)$/.exec(route);
+      const match = typeof route === 'string' && /^accounts\/([a-f0-9-]+)\/(open|login|update|remove|history|loot|legacy|skills)$/.exec(route);
       if (!match || !body || typeof body !== 'object') throw new Error('Operação inválida.');
       const [, id, action] = match;
       if (action === 'loot') return monitor.searchLoot(id, body);
+      if (action === 'skills') return monitor.skills(id, body);
       if (action === 'legacy') {
         store.get(id);
         if (body.action === 'quote') return monitor.quoteLegacy(id, body.simulation);
@@ -84,28 +85,38 @@ if (!app.requestSingleInstanceLock()) {
         const previous = inventoryMode(store.get(id));
         const changingHunt = 'huntMode' in body || 'bestiaryEnabled' in body || 'upgrade' in body;
         const changingUpgrade = changingHunt && (huntMode(store.get(id)) === 'upgrade' || body.huntMode === 'upgrade');
-        if (changingUpgrade && monitor.bagBusy.has(id))
-          throw new Error('Aguarde o inventário terminar a operação antes de trocar a hunt.');
-        if (changingHunt && (monitor.hunt.busy.has(id) || monitor.state(id).owl?.pending))
-          throw new Error('Hunt ou compra da Bênção da Coruja em andamento. Tente novamente em instantes.');
-        if (('inventoryMode' in body || 'bagsEnabled' in body) && monitor.bagBusy.has(id))
-          throw new Error('Inventário em operação. Aguarde a conclusão para trocar o modo.');
-        if (body.resetTierAttempts && monitor.bagBusy.has(id))
-          throw new Error('Forja em operação. Aguarde antes de liberar novas tentativas.');
-        if ((body.tierEnabled === true || 'tierSelections' in body) && monitor.bagBusy.has(id))
-          throw new Error('Inventário em operação. Aguarde para alterar a seleção de tier.');
-        await store.update(id, body);
-        if (changingUpgrade || ['furyEnabled', 'furyMode', 'tierEnabled', 'tierSelections', 'resetTierAttempts'].some(key => key in body))
-          await monitor.syncGame(id, body.resetTierAttempts === true);
-        await monitor.logAction(id, 'settings', 'ok', { fields: Object.keys(body).filter(k =>
-          ['furyEnabled', 'furyMode', 'inventoryMode', 'inventoryRules', 'bagThreshold', 'huntMode', 'upgrade', 'bestiaryEnabled', 'eventsEnabled', 'streamChestEnabled',
-            'tierEnabled', 'tierSelections', 'recoveryEnabled', 'resetTierAttempts'].includes(k)) });
-        if (previous !== inventoryMode(store.get(id))) monitor.resetBags(id);
-        if (changingHunt) {
-          const state = monitor.state(id);
-          await monitor.hunt.tick(id, null, store.get(id), state);
-          void monitor.tick(id);
+        if (changingUpgrade) {
+          if (monitor.savingHunt.has(id)) throw new Error('Aguarde o salvamento da hunt.');
+          monitor.savingHunt.add(id);
         }
+        try {
+          if (changingUpgrade) {
+            while (monitor.busy.has(id) || monitor.bagBusy.has(id) || monitor.hunt.busy.has(id))
+              await new Promise(resolve => setTimeout(resolve, 100));
+          }
+          if (changingHunt && (monitor.hunt.busy.has(id) || monitor.state(id).owl?.pending))
+            throw new Error('Hunt ou compra da Bênção da Coruja em andamento. Tente novamente em instantes.');
+          if (('inventoryMode' in body || 'bagsEnabled' in body) && monitor.bagBusy.has(id))
+            throw new Error('Inventário em operação. Aguarde a conclusão para trocar o modo.');
+          if (body.resetTierAttempts && monitor.bagBusy.has(id))
+            throw new Error('Forja em operação. Aguarde antes de liberar novas tentativas.');
+          if ((body.tierEnabled === true || 'tierSelections' in body) && monitor.bagBusy.has(id))
+            throw new Error('Inventário em operação. Aguarde para alterar a seleção de tier.');
+          await store.update(id, body);
+          if (changingUpgrade || ['furyEnabled', 'furyMode', 'tierEnabled', 'tierSelections', 'resetTierAttempts'].some(key => key in body))
+            await monitor.syncGame(id, body.resetTierAttempts === true);
+          await monitor.logAction(id, 'settings', 'ok', { fields: Object.keys(body).filter(k =>
+            ['furyEnabled', 'furyMode', 'inventoryMode', 'inventoryRules', 'bagThreshold', 'huntMode', 'upgrade', 'bestiaryEnabled', 'eventsEnabled', 'streamChestEnabled',
+              'tierEnabled', 'tierSelections', 'recoveryEnabled', 'resetTierAttempts'].includes(k)) });
+          if (previous !== inventoryMode(store.get(id))) monitor.resetBags(id);
+          if (changingHunt) {
+            const state = monitor.state(id);
+            await monitor.hunt.tick(id, null, store.get(id), state);
+          }
+        } finally {
+          if (changingUpgrade) monitor.savingHunt.delete(id);
+        }
+        if (changingHunt) void monitor.tick(id);
       }
       if (action === 'remove') {
         return monitor.removeAccount(id);

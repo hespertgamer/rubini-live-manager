@@ -117,6 +117,8 @@ form { display: grid; gap: 8px; }
 .hunt-details .setting { width: 100%; }
 .upgrade-setting { display: grid; gap: 12px; width: 100%; }
 .upgrade-setting label { display: grid; gap: 6px; font-size: 14px; font-weight: 650; }
+.upgrade-setting label.upgrade-auto { display: flex; align-items: center; gap: 8px; cursor: pointer; }
+.upgrade-setting input:disabled { opacity: .55; }
 .upgrade-setting button { justify-self: start; }
 .workspace-tabs { display: flex; gap: 4px; padding: 0 16px; border-bottom: 1px solid var(--border); overflow-x: auto; }
 .workspace-tabs button { border: 0; border-bottom: 2px solid transparent; border-radius: 6px 6px 0 0; background: transparent; color: var(--muted); white-space: nowrap; }
@@ -219,6 +221,15 @@ dialog::backdrop { background: #0009; }
 .loot-results table { width: 100%; border-collapse: collapse; font-size: 13px; }
 .loot-results th, .loot-results td { text-align: left; padding: 9px 6px; border-bottom: 1px solid var(--border); }
 .loot-results th { color: var(--muted); font-weight: 600; }
+.loot-explorer { display: grid; gap: 10px; margin-top: 20px; padding-top: 16px; border-top: 1px solid var(--border); }
+.loot-explorer p, .loot-explorer h3 { margin: 0; }
+.loot-filters { display: flex; flex-wrap: wrap; gap: 6px; }
+.loot-filters button.selected { background: #56351f; color: #ffb77e; border: 1px solid #d67b36; }
+.loot-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(116px, 1fr)); gap: 8px; }
+.loot-card { display: grid; justify-items: center; align-content: start; gap: 6px; padding: 10px 6px;
+  background: #222630; color: #f2f1ed; border: 1px solid var(--border); border-radius: 8px; font-size: 12px; }
+.loot-card:hover { background: #303541; border-color: #ffad77; }
+.loot-card img { width: 48px; height: 48px; object-fit: contain; image-rendering: pixelated; }
 .legacy-panel, .legacy-output, .legacy-priorities { display: grid; gap: 12px; min-width: 0; }
 .legacy-panel { font-size: 13px; }
 .legacy-save-status { font-size: 12px; }
@@ -297,3 +308,12 @@ dialog::backdrop { background: #0009; }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { scroll-behavior: auto !important; }
 }
+.skill-choices label { display: grid; gap: 6px; flex: 1 1 165px; }
+.skill-choices label[hidden] { display: none; }
+.skill-choices select { width: 100%; }
+.skill-grid { gap: 8px; }
+.skill-branch { display: grid; gap: 5px; min-width: 0; text-align: center; }
+.skill-branch > small { color: var(--muted); }
+.skill-branch .legacy-cell { min-height: 58px; padding: 6px 3px; overflow-wrap: anywhere; }
+.skill-branch .legacy-cell small { display: block; }
+.skill-grid + p { min-height: 3em; }

@@ -47,9 +47,41 @@ export async function bagOperation(operation, rules = null, gradeOf = itemGrade,
     return game.v.bolsa;
   };
   function eligible() {
-    const names = [upgrade?.food, upgrade?.target].filter(Boolean).map(name => normalizeName(name).toLowerCase());
-    const candidates = currentItems().filter(item => item && !item.travado && !item.unico &&
-      !names.includes(normalizeName(item.nome).toLowerCase()));
+    // Only copies confirmed as tier zero in both game snapshots may be removed.
+    if (!Array.isArray(game.e.bolsa)) return [];
+    const raw = new Map(game.e.bolsa.map(item => [item?.id, item]));
+    const auxiliary = globalThis.window?.__rubiniUpgrade?.upgradeCycle?.aux;
+    const removable = item => item?.tier === 0 && !item.travado && !item.unico &&
+      item.id !== auxiliary?.originalId && item.id !== auxiliary?.id;
+    const ranks = new Map();
+    catalogOf(game).forEach(({ id, name }, index) => {
+      ranks.set(id, index);
+      ranks.set(name.toLowerCase(), index);
+    });
+    const epic = ranks.get('epico') ?? ranks.get('epic');
+    const strongest = new Map();
+    const candidates = [];
+    const twoSlots = [];
+    for (const item of currentItems()) {
+      const copy = raw.get(item?.id);
+      if (!copy || item.tier !== 0 || copy.tier !== 0 || item.slots !== copy.slots) continue;
+      const grade = ranks.get(gradeOf(item));
+      const rawGrade = ranks.get(gradeOf(copy));
+      if (grade !== rawGrade) continue;
+      const canRemove = removable(item) && removable(copy);
+      if (item.slots >= 2 && (grade === undefined || epic === undefined || grade >= epic)) {
+        if (item.slots !== 2 || grade === undefined || epic === undefined) continue;
+        const model = item.base ?? item.nome;
+        if (!model || model !== (copy.base ?? copy.nome) ||
+            !Number.isFinite(item.forca) || item.forca !== copy.forca) continue;
+        strongest.set(model, Math.max(strongest.get(model) ?? -Infinity, item.forca));
+        if (canRemove) twoSlots.push({ item, model });
+      } else if (canRemove) candidates.push(item);
+    }
+    // A weaker copy is eligible only if a strictly stronger two-slot copy stays in the bag.
+    for (const { item, model } of twoSlots) {
+      if (item.forca < strongest.get(model)) candidates.push(item);
+    }
     if (!rules?.deny?.length) return candidates;
 
     const catalog = game.config?.itens?.itens;
@@ -65,11 +97,6 @@ export async function bagOperation(operation, rules = null, gradeOf = itemGrade,
       if (type && (!item.nome || item.nome === type.nome)) return type;
       return byName.get(item.nome);
     };
-    const ranks = new Map();
-    catalogOf(game).forEach(({ id, name }, index) => {
-      ranks.set(id, index);
-      ranks.set(name.toLowerCase(), index);
-    });
     const denied = new Set(rules.deny.map(entry => entry.id));
     // Older accounts may have several protected grades. The lowest one covers the rest.
     const minimum = Math.min(...rules.deny.filter(entry => entry.grade).map(entry => ranks.get(entry.grade) ?? -1));
@@ -113,21 +140,56 @@ export async function bagOperation(operation, rules = null, gradeOf = itemGrade,
     ? space.casas : space && !space.sem_limite && Number.isSafeInteger(space.colunas) &&
       Number.isSafeInteger(space.linhas) && space.colunas > 0 && space.linhas > 0
       ? space.colunas * space.linhas : null;
-  if (operation === 'inspect') return { ok: true, count: queue.length,
+  if (operation === 'inspect') return { ok: true, count: queue.length, firstBagId: queue[0]?.id,
     items: Number.isSafeInteger(space?.usadas) ? space.usadas : items.length, full: game.v.bags.cheia,
     capacity,
     eligible: eligible().length, summaryOpen: !!(cascadeSummary || game.ui?.achado),
     busy, pendingDismantle, canSkip, opening };
   if (game.parado) return { ok: false, reason: 'O jogo está pausado.' };
   if (operation === 'skip') {
-    if (canSkip) { skipButton.click(); return { ok: true }; }
+    if (canSkip) {
+      skipButton.click();
+      return { ok: true, keepClicked: await saveAfterSkip() };
+    }
     return { ok: !opening, reason: opening ? 'Aguardando controle de pular.' : null };
   }
+  if (busy && operation === 'open') return { ok: true, waitingForBatch: true };
   if (busy) return { ok: false, reason: 'O jogo está ocupado.' };
   const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
+  async function clickSave(button) {
+    if (!button || button.disabled || button.isConnected === false) return false;
+    button.click();
+    // The game ignores clicks during the first 450 ms of the summary.
+    for (let attempt = 0; attempt < 12 && button.isConnected === true; attempt++) {
+      await new Promise(resolve => setTimeout(resolve, 40));
+      if (button.disabled || button.isConnected === false || doc.querySelector('[data-k="v10-guardar"]') !== button) break;
+      button.click();
+    }
+    return button.isConnected !== true || doc.querySelector('[data-k="v10-guardar"]') !== button;
+  }
+  async function saveAfterSkip() {
+    const key = '[data-k="v10-guardar"]';
+    const current = doc.querySelector(key);
+    if (current && !current.disabled) return clickSave(current);
+    if (!win.MutationObserver) return false;
+    const button = await new Promise(resolve => {
+      const finish = value => {
+        observer.disconnect();
+        clearTimeout(timer);
+        resolve(value);
+      };
+      const observer = new win.MutationObserver(() => {
+        const save = doc.querySelector(key);
+        if (save && !save.disabled) finish(save);
+      });
+      const timer = setTimeout(() => finish(null), 2500);
+      observer.observe(doc.documentElement, { childList: true, subtree: true, attributes: true, attributeFilter: ['disabled'] });
+    });
+    return clickSave(button);
+  }
   async function closeSummary() {
     const save = doc.querySelector('[data-k="v10-guardar"]');
-    if (save && !save.disabled) { await delay(600); save.click(); }
+    if (await clickSave(save)) return;
     if (ri.abrir?.agora?.()) ri.abrir.guarda?.();
     if (game.ui?.achado && typeof game.fechaAchado === 'function') game.fechaAchado();
   }
@@ -158,11 +220,16 @@ export async function bagOperation(operation, rules = null, gradeOf = itemGrade,
       } catch (error) { cleanup(); reject(error); }
     });
   }
-  async function confirmOwnDialog(count, mode) {
+  function stillEligible(selected) {
+    const allowed = new Set(eligible().map(item => item.id));
+    return selected.every(item => allowed.has(item.id));
+  }
+  async function confirmOwnDialog(selected, mode) {
     // The game suppresses rapid clicks immediately after opening a dialog.
     await delay(700);
-    const button = disposalConfirmation(count, mode);
+    const button = disposalConfirmation(selected.length, mode);
     if (!button || button.disabled) return false;
+    if (!stillEligible(selected)) return false;
     button.click();
     return true;
   }
@@ -171,13 +238,21 @@ export async function bagOperation(operation, rules = null, gradeOf = itemGrade,
     await closeSummary();
     return { ok: true };
   } else if (operation === 'open') {
-    if (!queue.length) return { ok: false, reason: 'Sem bags.' };
+    if (!queue.length) return { ok: true, waitingForBatch: true };
     await closeSummary();
-    const key = queue.length === 1 ? 'abrir-bag' : 'abrir-todas';
+    const key = 'abrir-todas';
     if (!doc.querySelector('[data-k="' + key + '"]')) ri.janelas?.abre?.('bolsa', true);
     const button = await control(key);
-    if (!button) return { ok: false, reason: 'Botão Abrir todas indisponível.' };
+    if (!button && game.v.bags.fila.length < 2)
+      return { ok: true, waitingForBatch: true };
+    if (!button) return { ok: true, waitingForBatch: true };
     result = await observe('abrir_bag', () => { button.click(); return true; });
+    if (result?.ok) {
+      // The game renders Skip asynchronously after acknowledging the batch.
+      const skip = await control('abrir-pular');
+      if (skip) skip.click();
+      return { ok: true, skipClicked: !!skip, keepClicked: skip ? await saveAfterSkip() : false };
+    }
   } else if (operation === 'dismantle' || operation === 'sell') {
     const selling = operation === 'sell';
     await closeSummary();
@@ -189,10 +264,11 @@ export async function bagOperation(operation, rules = null, gradeOf = itemGrade,
     if (!preview?.ok || !Array.isArray(preview.ids) || preview.ids.length !== selected.length ||
         selected.some(item => !preview.ids.includes(item.id)))
       return { ok: false, reason: 'A prévia do jogo não corresponde aos itens selecionados.' };
+    if (!stillEligible(selected)) return { ok: true, skipped: true };
     result = await observe(selling ? 'vender_lista' : 'desmanchar_lista', async () => {
       ri.item.tiraOLote(game, selected, !selling, 0);
       const dialog = doc.querySelector('.certeza-fundo');
-      return dialog ? await confirmOwnDialog(selected.length, operation) : true;
+      return dialog ? await confirmOwnDialog(selected, operation) : true;
     });
   } else return { ok: false, reason: 'Operação inválida.' };
   return { ok: !!result?.ok, reason: result?.motivo || (result?.ok ? null : 'Operação recusada.') };
@@ -207,7 +283,7 @@ export const bagExpression = (operation, _tierSelections = [], rules = null, upg
   return `(async () => {
     const watcher = globalThis.__rubiniGame || globalThis.window?.__rubiniGame;
     const upgrade = globalThis.window?.__rubiniUpgrade;
-    if (watcher?.tierPending || upgrade?.upgradePending || watcher?.inventoryBusy ||
+    if (watcher?.tierPending || upgrade?.upgradePending || upgrade?.skillPending || watcher?.inventoryBusy ||
         (upgrade && !${JSON.stringify(!!upgrade)}))
       return { tierPending: true };
     if (!watcher) return ${call};
@@ -227,6 +303,7 @@ export function nextBagStep(cycle, inventory, threshold = DEFAULT_BAG_THRESHOLD,
     return { action: 'wait', status: 'Desmanche pendente · revise a confirmação no jogo.' };
   if (cycle.phase === 'animation') {
     if (inventory.canSkip) return { action: 'skip', status: 'Pulando animação das bags.' };
+    if (inventory.summaryOpen && !inventory.busy) return { action: 'keep', status: 'Guardando na bolsa.' };
     if (inventory.opening || inventory.busy) return { action: 'wait', status: 'Aguardando resumo das bags.' };
     return { action: 'advance', phase: 'dispose', status: 'Verificando itens elegíveis.' };
   }

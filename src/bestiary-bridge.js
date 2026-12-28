@@ -1,4 +1,4 @@
-import { bestHunts } from './telemetry.js';
+import { bestHunts } from './hunt-rates.js';
 
 // Runs in the game page. Observe the game's events and use its normal commands.
 export async function bestiaryBridge(action, request = {}, calculateHunts) {

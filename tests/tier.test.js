@@ -164,6 +164,8 @@ test('a lista de proteção vale mesmo para uma cópia de peça equipada no Auto
   game.config = { itens: { itens: [{ id: helmet.id, nome: helmet.name }] } };
   item.nome = helmet.name;
   game.v.bolsa = [{ id: 21, nome: helmet.name, melhor_que_o_vestido: true }];
+  game.v.bolsa.forEach(copy => { copy.tier = 0; });
+  game.e.bolsa = game.v.bolsa.map(copy => ({ ...copy }));
   const selections = [{ hero: 'Knight', slot: 0 }];
   const rules = { allow: [], deny: [], tier10: false };
   const inspect = rule => vm.runInNewContext(bagExpression('inspect', selections, rule), context);
@@ -182,6 +184,8 @@ test('venda e desmanche aplicam suas listas à inspeção e ao lote de cópias',
     { id: 22, nome: boots.name }, { id: 23, nome: helmet.name, unico: true },
     { id: 24, nome: helmet.name, escondida: true }, { id: 25, nome: 'Desconhecido' }
   ];
+  game.v.bolsa.forEach(copy => { copy.tier = 0; });
+  game.e.bolsa = game.v.bolsa.map(copy => ({ ...copy }));
   const { RI, MotorRubiniIdle: motor } = context.document.querySelectorAll()[0].contentWindow;
   const batches = [];
   motor.previaDaSelecao = (_n, _config, _e, { ids }) => ({ ok: true, ids });
@@ -223,6 +227,34 @@ test('venda e desmanche aplicam suas listas à inspeção e ao lote de cópias',
   assert.equal(batches.length, 3);
 });
 
+test('venda e desmanche excluem qualquer tier positivo e peças com tier não confirmado', async () => {
+  const { game, context } = fixture();
+  const { RI, MotorRubiniIdle: motor } = context.document.querySelectorAll()[0].contentWindow;
+  game.v.bolsa = Array.from({ length: 11 }, (_, tier) => ({ id: 100 + tier, tier, raridade: 'epico' }));
+  game.v.bolsa.push({ id: 111, tier: 0 }, { id: 112 }, { id: 113, tier: 0 });
+  game.e.bolsa = game.v.bolsa.map(item => ({ ...item }));
+  game.e.bolsa[11].tier = 1;
+  game.e.bolsa[13].tier = undefined;
+  const sent = [];
+  motor.previaDaSelecao = (_n, _c, _state, { ids }) => ({ ok: true, ids });
+  RI.item.tiraOLote = (_game, items, dismantle) => {
+    sent.push(Array.from(items, item => item.id));
+    const tipo = dismantle ? 'desmanchar_lista' : 'vender_lista';
+    for (const listener of RI.ouvintesDeComando) listener({ tipo }, { ok: true }, game);
+  };
+  const run = action => vm.runInNewContext(bagExpression(action, [], { allow: [], deny: [], tier10: true }), context);
+  assert.equal((await run('inspect')).eligible, 1);
+  for (const action of ['sell', 'dismantle']) assert.equal((await run(action)).ok, true);
+  assert.deepEqual(sent, [[100], [100]]);
+  motor.previaDaSelecao = (_n, _c, _state, { ids }) => {
+    game.e.bolsa[0].tier = 2;
+    return { ok: true, ids };
+  };
+  assert.equal((await run('sell')).skipped, true);
+  assert.equal((await run('dismantle')).skipped, true);
+  assert.equal(sent.length, 2);
+});
+
 test('protege o rank escolhido e os superiores usando a raridade real da cópia', async () => {
   const { context, game, item } = fixture();
   game.config = { itens: { itens: [
@@ -237,6 +269,8 @@ test('protege o rank escolhido e os superiores usando a raridade real da cópia'
     { id: 23, base: 'sword', raridade: 'epico' },
     { id: 24, base: 'sword', raridade: 'desconhecida' }
   ];
+  game.v.bolsa.forEach(copy => { copy.tier = 0; });
+  game.e.bolsa = game.v.bolsa.map(copy => ({ ...copy }));
   const inspect = async deny => (await vm.runInNewContext(bagExpression('inspect', [], {
     allow: [{ id: 'soulbastion', name: 'Soulbastion' }], deny, tier10: true
   }), context)).eligible;
@@ -256,4 +290,55 @@ test('explica ausência de cópia e não registra envio quando a peça muda', as
   const attempt = await vm.runInNewContext(tierExpression('attempt', 'Conta', selections, inspect.candidates[0]), f.context);
   assert.equal(attempt.submitted, false);
   assert.equal(f.commands.length, 0);
+});
+
+test('protege a peça da hunt antes de o ciclo reservar o espaço do personagem', async () => {
+  const f = fixture();
+  f.item.nome = 'Two Handed Sword';
+  f.item.travado = true;
+  f.item.tier = 0;
+  f.context.window.__rubiniUpgrade = { upgrade: { food: f.item.nome, target: f.item.nome } };
+  const expression = tierExpression('inspect', 'Conta', [{ hero: 'Knight', slot: 0 }]);
+  const result = await vm.runInNewContext(expression, f.context);
+  assert.equal(result.candidates.length, 0);
+  assert.match(result.diagnostics[0].reason, /reservada/);
+});
+
+test('protege 3 slots e só libera a cópia de 2 slots quando há outra superior do mesmo modelo', async () => {
+  const { game, context } = fixture();
+  const { RI, MotorRubiniIdle: motor } = context.document.querySelectorAll()[0].contentWindow;
+  const copy = (id, forca, slots = 2, raridade = 'epico', base = 'falcon-greaves') =>
+    ({ id, forca, slots, raridade, base, tier: 0 });
+  const load = items => {
+    game.v.bolsa = items;
+    game.e.bolsa = items.map(item => ({ ...item }));
+  };
+  const batches = [];
+  motor.previaDaSelecao = (_n, _c, _state, { ids }) => ({ ok: true, ids });
+  RI.item.tiraOLote = (_game, items, dismantle) => {
+    batches.push(Array.from(items, item => item.id));
+    for (const listener of RI.ouvintesDeComando)
+      listener({ tipo: dismantle ? 'desmanchar_lista' : 'vender_lista' }, { ok: true }, game);
+  };
+  const run = action => vm.runInNewContext(bagExpression(action), context);
+  const first = copy(1, 10);
+  const other = copy(2, 30, 2, 'epico', 'falcon-coif');
+  const slots = ['epico', 'dourado', 'sanguine', 'grand_sanguine'].map((grade, index) =>
+    copy(index + 3, 40, 3, grade));
+  load([first, other, ...slots]);
+  assert.equal((await run('inspect')).eligible, 0);
+  assert.equal((await run('sell')).skipped, true);
+  load([first, other, ...slots, copy(7, 10)]);
+  assert.equal((await run('dismantle')).skipped, true);
+  const better = copy(8, 11);
+  load([first, other, ...slots, better, copy(9, 3, 3, 'raro'), copy(10, 30, 1)]);
+  for (const action of ['sell', 'dismantle']) assert.equal((await run(action)).ok, true);
+  assert.deepEqual(batches, [[9, 10, 1], [9, 10, 1]]);
+  load([better, copy(11, 12, 2, 'dourado'), copy(12, 20, 2, 'sanguine')]);
+  assert.equal((await run('sell')).ok, true);
+  assert.deepEqual(batches.at(-1), [8, 11]);
+  game.e.bolsa[2].slots = 3;
+  assert.equal((await run('inspect')).eligible, 1);
+  game.e.bolsa[1].forca = 1;
+  assert.equal((await run('inspect')).eligible, 0);
 });
