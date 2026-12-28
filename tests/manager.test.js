@@ -41,6 +41,20 @@ test('cadastro persiste contas e preferências', async () => {
     }));
     for (const huntMode of ['bag', 'gold', 'exp']) await store.update(account.id, { huntMode });
     await assert.rejects(store.update(account.id, { huntMode: 'loot' }));
+    await assert.rejects(store.update(account.id, { huntMode: 'upgrade' }));
+    await assert.rejects(store.update(account.id, { upgrade: { food: 'Cobra Wand', target: ' ' } }));
+    await assert.rejects(store.update(account.id, { upgrade: { food: 'Cobra Wand', target: 'cobra wand ' } }));
+    await store.update(account.id, { huntMode: 'upgrade', upgrade: { food: ' Wand of Defiance ', target: 'Cobra Wand' } });
+    const saved = (await new AccountStore(directory).load()).get(account.id);
+    assert.equal(huntMode(saved), 'upgrade');
+    assert.deepEqual(saved.upgrade, { food: 'Wand of Defiance', target: 'Cobra Wand' });
+    await assert.rejects(store.update(account.id, { upgrade: { ...saved.upgrade, phase: '8-0' } }));
+    await assert.rejects(store.update(account.id, { upgrade: { ...saved.upgrade, farmPhase: '6-0' } }));
+    await store.update(account.id, { upgrade: { ...saved.upgrade, phase: ' 8-3 ', farmPhase: ' 6-4 ' } });
+    const chosen = (await new AccountStore(directory).load()).get(account.id).upgrade;
+    assert.equal(chosen.phase, '8-3');
+    assert.equal(chosen.farmPhase, '6-4');
+    await store.update(account.id, { huntMode: 'exp' });
     assert.equal(huntMode({ bestiaryEnabled: true }), 'bestiary');
     assert.equal(store.get(account.id).bagsEnabled, true);
     await assert.rejects(store.update(account.id, { inventoryMode: 'both' }));
@@ -182,7 +196,7 @@ test('hunts por EXP, Gold e Bag reavaliam a cada 30 minutos e trocam só quando 
   account.gameNickname = 'Conta';
   account.huntMode = 'bestiary';
   game.v.bestiary = { regioes: [{ regiao: 1, aberta: true, monstros: [
-    { id: 'slime', proxima_marca: 10, falta: 5 }
+    { id: 'slime', proxima_marca: 10, falta: 5, fases: [4, 7] }
   ] }] };
   await tick();
   assert.equal(listeners.length, 1);
@@ -280,6 +294,16 @@ test('identifica a conta e apenas os heróis nos espaços ativos', () => {
   const result = JSON.parse(JSON.stringify(vm.runInNewContext(identityExpression, context)));
   assert.deepEqual(result, { connected: true, nickname: 'ContaTeste', tierCatalog: [], characters: [
     { name: 'Knight', level: 42 }, { name: 'Druid', level: 31 }] });
+  game.config = { itens: { itens: [
+    { nome: 'Lion Spangenhelm', espaco: 'capacete', vocacoes: ['Paladin'] },
+    { nome: 'Lion Plate', espaco: 'armadura' },
+    { nome: 'Mystic Dust' }
+  ] } };
+  const catalog = JSON.parse(JSON.stringify(vm.runInNewContext(identityExpression, context).equipment));
+  assert.deepEqual(catalog, [
+    { name: 'Lion Spangenhelm', family: 'capacete' },
+    { name: 'Lion Plate', family: 'armadura' }
+  ]);
   context.window.SITE.estadoDaSessao = () => ({ logado: false, nick: 'Antiga' });
   assert.equal(vm.runInNewContext(identityExpression, context).connected, false);
 });
@@ -390,6 +414,14 @@ test('inventário preserva itens bloqueados, únicos e recomendados', async () =
   assert.equal(result.eligible, 1);
   assert.equal(result.recommended, 1);
   assert.equal((await vm.runInNewContext(bagExpression('dismantle'), context)).ok, false);
+});
+
+test('hunt por melhoria guarda os itens após abrir as bags e libera a fila cheia', () => {
+  const inventory = { ok: true, count: 10, full: true, recommended: 2, eligible: 1 };
+  assert.equal(nextBagStep({ phase: 'idle' }, inventory, 20, 'sell', true).action, 'open');
+  assert.equal(nextBagStep({ phase: 'equip' }, inventory, 20, 'sell', true).action, 'keep');
+  assert.equal(nextBagStep({ phase: 'dismantle' }, inventory, 20, 'dismantle', true).action, 'keep');
+  assert.equal(nextBagStep({ phase: 'equip' }, inventory, 20, 'sell').action, 'equip');
 });
 
 test('animação é pulada antes de verificar equipamentos', () => {

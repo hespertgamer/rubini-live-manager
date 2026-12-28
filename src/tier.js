@@ -41,11 +41,17 @@ export function tierResource(reason) {
 
 export function inspectTier(game, motor, selections) {
   const candidates = [], diagnostics = [];
+  const upgrade = globalThis.window?.__rubiniUpgrade;
   for (const selection of selections) {
     const { hero, slot } = selection;
     if (!Number.isSafeInteger(slot) || slot < 0 || slot >= (game.N?.equipamento?.espacos?.length || 0)) continue;
     const diagnostic = { hero, slot };
     diagnostics.push(diagnostic);
+    const cycle = upgrade?.upgradeCycle;
+    if (upgrade?.upgradePending || (cycle?.game === game && cycle.hero === hero && cycle.slot === slot)) {
+      diagnostic.reason = 'Espaço reservado para o ciclo de melhoria';
+      continue;
+    }
     const raw = game.e.herois[hero]?.equip?.[slot], item = game.v.herois[hero]?.equip?.[slot]?.item;
     if (!raw || !item || raw.id !== item.id) { diagnostic.reason = 'Equipamento indisponível'; continue; }
     diagnostic.tier = item.tier;

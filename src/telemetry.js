@@ -1,6 +1,7 @@
 import { furyFrame } from './fury-action.js';
 import { findFuryButton } from './fury.js';
 import { readLegacy } from './legacy.js';
+import { lockedItems } from './upgrade-hunt.js';
 
 // Use the same per-minute rates as the game stats, with the current party and bonuses.
 export function bestHunts(game, motor) {
@@ -68,6 +69,17 @@ export function readGameIdentity(frame) {
     .filter(hero => game.e.herois[hero]?.usada === true)
     .map(hero => ({ hero, slots: slots.map((slot, index) => ({ index, name: slot.nome })) })) : [];
   const identity = { connected: true, nickname, characters, tierCatalog };
+  const catalog = game?.config?.itens?.itens;
+  if (Array.isArray(catalog)) {
+    identity.equipment = catalog.filter(item => item?.nome && item.espaco != null)
+      .map(item => ({ name: item.nome, family: slots?.[item.espaco]?.nome ?? item.espaco }));
+  }
+  const ri = frame?.contentWindow?.RI;
+  const locked = lockedItems(game?.v).filter(item => item.nome);
+  if (locked.length) identity.locked = locked.map(item => ({
+    name: item.nome, power: ri?.poder?.(item.forca) ?? item.forca, hero: item.dono,
+    family: item.espaco_nome || slots?.[item.espaco]?.nome
+  }));
   const legacy = readLegacy(game);
   if (legacy) identity.legacy = legacy;
   const shop = game?.v?.bencaos;
@@ -75,6 +87,7 @@ export function readGameIdentity(frame) {
   if (owl) identity.owl = { available: shop.aberta && owl.pode === true, seconds: owl.resta_s,
     price: owl.preco, reason: owl.motivo };
   if (Number.isSafeInteger(game?.N?.fases?.por_regiao)) identity.perEpisode = game.N.fases.por_regiao;
+  if (Number.isSafeInteger(game?.e?.fase?.maxima)) identity.maximum = game.e.fase.maxima;
   try {
     const hunts = bestHunts(game, frame?.contentWindow?.MotorRubiniIdle);
     if (hunts) identity.hunts = hunts;
@@ -83,6 +96,7 @@ export function readGameIdentity(frame) {
 }
 
 export const identityExpression = `(() => {
+  const lockedItems = ${lockedItems.toString()};
   const bestHunts = ${bestHunts.toString()};
   const readLegacy = ${readLegacy.toString()};
   return (${readGameIdentity.toString()})();
@@ -97,6 +111,7 @@ export function mapGameScreen(findFuryButton, frame) {
 }
 
 export const gameTelemetryExpression = `(() => {
+  const lockedItems = ${lockedItems.toString()};
   const bestHunts = ${bestHunts.toString()};
   const readLegacy = ${readLegacy.toString()};
   const frame = (${furyFrame.toString()})();

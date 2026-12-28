@@ -5,8 +5,8 @@ import { profileKey } from './chrome.js';
 import { DEFAULT_BAG_THRESHOLD, validBagThreshold, validInventoryRules } from './bags.js';
 import { validTierSelections } from './tier.js';
 import { addEventCredit } from './events.js';
-import { validSampleRuns } from './bestiary.js';
 import { offlineBoard, validPriorities } from './legacy.js';
+import { upgradeSettings } from './upgrade-hunt.js';
 
 export function inventoryMode(account) {
   return account.inventoryMode ?? (account.bagsEnabled ? 'dismantle' : 'off');
@@ -36,6 +36,7 @@ export class AccountStore {
     }
     try { this.ignored = JSON.parse(await readFile(this.ignoredFile, 'utf8')); }
     catch (error) { if (error.code !== 'ENOENT') throw error; }
+    for (const account of this.accounts) delete account.bestiarySamples;
     return this;
   }
 
@@ -101,10 +102,11 @@ export class AccountStore {
       throw new Error('Modo Fury inválido.');
     if ('tierSelections' in changes && !validTierSelections(changes.tierSelections))
       throw new Error('Seleção de espaços inválida.');
-    if ('bestiarySamples' in changes && !validSampleRuns(changes.bestiarySamples))
-      throw new Error('Informe de 1 a 20 passagens para a média.');
-    if ('huntMode' in changes && !['off', 'exp', 'gold', 'bag', 'bestiary'].includes(changes.huntMode))
+    if ('huntMode' in changes && !['off', 'exp', 'gold', 'bag', 'bestiary', 'upgrade'].includes(changes.huntMode))
       throw new Error('Modo de hunt inválido.');
+    const previousUpgrade = account.upgrade, previousHunt = account.huntMode;
+    const upgrade = 'upgrade' in changes || changes.huntMode === 'upgrade'
+      ? upgradeSettings('upgrade' in changes ? changes.upgrade : previousUpgrade) : previousUpgrade;
     if ('inventoryMode' in changes && !['off', 'sell', 'dismantle'].includes(changes.inventoryMode))
       throw new Error('Modo de inventário inválido.');
     if ('inventoryRules' in changes && !validInventoryRules(changes.inventoryRules))
@@ -133,7 +135,7 @@ export class AccountStore {
       account.huntMode = changes.huntMode ?? (changes.bestiaryEnabled ? 'bestiary' : 'off');
       delete account.bestiaryEnabled;
     }
-    if ('bestiarySamples' in changes) account.bestiarySamples = changes.bestiarySamples;
+    if ('upgrade' in changes) account.upgrade = upgrade;
     if (typeof changes.eventsEnabled === 'boolean') account.eventsEnabled = changes.eventsEnabled;
     if (typeof changes.streamChestEnabled === 'boolean') account.streamChestEnabled = changes.streamChestEnabled;
     if (typeof changes.tierEnabled === 'boolean') account.tierEnabled = changes.tierEnabled;
@@ -144,6 +146,10 @@ export class AccountStore {
     try {
       await this.save();
     } catch (error) {
+      if ('upgrade' in changes && account.upgrade === upgrade) {
+        account.upgrade = previousUpgrade;
+        account.huntMode = previousHunt;
+      }
       if ('inventoryRules' in changes && account.inventoryRules === changes.inventoryRules)
         account.inventoryRules = previousRules;
       throw error;

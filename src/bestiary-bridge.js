@@ -45,6 +45,54 @@ export async function bestiaryBridge(action, request = {}, calculateHunts) {
     const result = await setPhase(changed ? best.phase : null, hunts.current);
     return result.ok ? { ok: true, best, changed, perEpisode } : result;
   }
+  function phaseSpecies() {
+    const result = {};
+    const rule = game.N.fora_do_simulador_v4?.janela_de_monstros;
+    for (const region of regions || []) {
+      if (region.regiao !== Math.ceil(phase.atual / perEpisode) || !region.aberta || !region.monstros?.length)
+        continue;
+      const offset = (region.regiao - 1) * perEpisode;
+      const monsters = region.monstros;
+      const size = rule && (monsters.length >= rule.grande_a_partir ? rule.grande : rule.pequena);
+      const width = Math.min(size, monsters.length);
+      const windows = monsters.length - width + 1;
+      for (const [index, monster] of monsters.entries()) {
+        if (Array.isArray(monster.fases)) {
+          for (const number of monster.fases) {
+            if (!Number.isSafeInteger(number) || number < 1) continue;
+            const target = number <= perEpisode ? offset + number : number;
+            if (target > offset && target <= offset + perEpisode)
+              (result[target] ||= []).push(monster.id);
+          }
+          continue;
+        }
+        // Invert the game's sliding monster window to find this species' phase range.
+        if (!Number.isSafeInteger(width) || width < 1) continue;
+        const start = Math.ceil(Math.max(0, index - width + 1) * perEpisode / windows);
+        const end = Math.ceil(Math.min(index + 1, windows) * perEpisode / windows);
+        for (let position = start; position < end; position++)
+          (result[offset + position + 1] ||= []).push(monster.id);
+      }
+    }
+    return result;
+  }
+  if (action === 'training') {
+    const motor = frame.contentWindow.MotorRubiniIdle;
+    const previous = regions?.find(r => r.regiao === request.episode - 1);
+    const frenzy = game.e.frenesi / game.N.frenesi?.maximo;
+    if (!motor?.ritmoDaFase || !game.v.time || !Number.isFinite(frenzy) || !previous?.aberta)
+      return { ok: false };
+    const bossAllowed = previous.monstros?.length && previous.monstros.every(m => m.proxima_marca === null);
+    const first = (previous.regiao - 1) * perEpisode + 1;
+    const last = first + perEpisode - (bossAllowed ? 1 : 2);
+    const rates = {};
+    for (let target = first; target <= last; target++) {
+      const raw = motor.ritmoDaFase(game.N, game.v.time, target, frenzy);
+      const xp = raw?.xp * (1 + (game.v.ritmo?.bonus_de_xp || 0));
+      if (Number.isFinite(xp) && xp >= 0) rates[target] = xp;
+    }
+    return { ok: true, rates };
+  }
   const key = '__rubiniBestiaryObserver';
   let observer = globalThis[key];
   if (action === 'stop') {
@@ -95,14 +143,10 @@ export async function bestiaryBridge(action, request = {}, calculateHunts) {
   if (action === 'read') return { ok: true, session: observer.session, overflow: observer.overflow,
     current: phase.atual, maximum: phase.maxima, auto: phase.auto, perEpisode,
     deaths: phase.quedas_seguidas,
-    xpPerMinute: game.v.fase.atual === phase.atual ? game.v.ritmo?.xp : null,
+    phaseSpecies: phaseSpecies(),
     bestiary: Array.isArray(regions) ? regions.map(r => ({ regiao: r.regiao, aberta: r.aberta,
-      monstros: (r.monstros || []).map(m => {
-        const marks = Array.from(m.mortes_das_etapas || []).filter(Number.isFinite);
-        const final = marks.length ? Math.max(...marks) : null;
-        return { id: m.id, falta: m.falta, proxima_marca: m.proxima_marca,
-          falta_total: final != null && Number.isFinite(m.mortes) ? Math.max(0, final - m.mortes) : m.falta };
-      }) })) : null,
+      monstros: (r.monstros || []).map(m => ({ id: m.id, falta: m.falta, proxima_marca: m.proxima_marca }))
+    })) : null,
     events: observer.events.splice(0) };
   if (action !== 'control' || game.parado) return { ok: false, reason: 'Controle indisponível.' };
   if (request.phase == null) return setPhase(null, request.from);

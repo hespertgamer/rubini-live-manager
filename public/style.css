@@ -115,6 +115,9 @@ form { display: grid; gap: 8px; }
 .hunt-options button[aria-pressed="true"] { border-color: var(--accent); color: var(--accent); background: #30251f; }
 .hunt-details { border-top: 1px solid var(--border); padding-top: 14px; width: 100%; }
 .hunt-details .setting { width: 100%; }
+.upgrade-setting { display: grid; gap: 12px; width: 100%; }
+.upgrade-setting label { display: grid; gap: 6px; font-size: 14px; font-weight: 650; }
+.upgrade-setting button { justify-self: start; }
 .workspace-tabs { display: flex; gap: 4px; padding: 0 16px; border-bottom: 1px solid var(--border); overflow-x: auto; }
 .workspace-tabs button { border: 0; border-bottom: 2px solid transparent; border-radius: 6px 6px 0 0; background: transparent; color: var(--muted); white-space: nowrap; }
 .workspace-tabs button.active { color: var(--accent); border-bottom-color: var(--accent); }
@@ -142,7 +145,7 @@ form { display: grid; gap: 8px; }
 .threshold-label input[type=number] { width: 76px; padding: 6px 8px; }
 .setting > label:has(select) { flex-wrap: wrap; }
 .metric-line { border-top: 1px solid var(--border); padding-top: 7px; }
-.report, .card-section { margin-top: 16px; border-top: 1px solid var(--border); padding-top: 12px; }
+.card-section { margin-top: 16px; border-top: 1px solid var(--border); padding-top: 12px; }
 details { color: var(--muted); font-size: 13px; }
 summary { cursor: pointer; color: #e6e8ee; font-weight: 600; }
 details p { margin-top: 6px; }
@@ -277,10 +280,7 @@ dialog::backdrop { background: #0009; }
 .sample-grid { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
 .sample-chip { border: 1px solid var(--border); padding: 5px 8px; border-radius: 6px; font-size: 12px; color: var(--muted); }
 .sample-chip.complete { color: var(--green); border-color: #365b47; }
-.decision-panel table { width: 100%; border-collapse: collapse; margin-top: 8px; font-size: 12px; }
-.decision-panel th, .decision-panel td { text-align: left; padding: 8px 6px; border-bottom: 1px solid var(--border); }
-.decision-panel th { color: var(--muted); }
-.decision-panel .chosen-phase { background: #30251f; color: #ffad77; }
+
 @media (max-width: 850px) {
   .dashboard { grid-template-columns: 1fr; }
   #account-nav { display: flex; flex-wrap: wrap; }

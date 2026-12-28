@@ -56,13 +56,13 @@ Em **Ação do inventário**, escolha Desativada, Desmontar ou Vender. A venda u
 
 ## Bestiário automático
 
-Em **Hunt**, selecione **Por Bestiário** e clique em **Ativar Por Bestiário**. O manager começa na fase atual e percorre as fases do episódio, medindo a quantidade de abates por espécie e a duração de cada passagem. Ao atingir a quantidade configurada naquela fase, segue para a próxima fase pendente. Se o usuário mudar de fase ou reiniciar o manager, o progresso é reconciliado com a fase atual.
+Em **Hunt**, selecione **Por Bestiário** e clique em **Ativar Por Bestiário**. O manager escolhe a fase liberada com mais espécies pendentes. Em caso de empate, mantém a fase atual se ela estiver entre as melhores. Caso contrário, escolhe a primeira delas. Ele mantém a escolha mesmo após reiniciar e só compara as fases dos monstros restantes quando conclui o bestiário de todas as espécies da fase escolhida. O painel mostra o destino e os monstros que faltam nessa fase. Se os monstros restantes estiverem em fases bloqueadas, o manager joga na última fase liberada para avançar.
 
 Após duas mortes consecutivas na mesma fase, o manager repete uma fase já vencida no episódio. Se houver várias, escolhe a que rende mais abates úteis por segundo para as espécies pendentes.
 
-Se as duas mortes ocorrerem na primeira fase de um episódio sem clears, o manager visita as fases permitidas do episódio anterior e lê o XP/min nos status ao entrar. O painel mostra os valores coletados. O manager fica na fase com maior XP/min por duas horas e volta à primeira fase do episódio seguinte. A comparação e o horário da nova tentativa ficam salvos por conta.
+Se as duas mortes ocorrerem na primeira fase de um episódio sem vitórias, o manager consulta o cálculo de XP/min do jogo para as fases permitidas do episódio anterior. O painel mostra os valores e o manager treina por duas horas na fase de maior XP/min antes de tentar novamente. A comparação e o horário da nova tentativa ficam salvos por conta.
 
-Configure **Últimas passagens por fase para média** entre 1 e 20. O padrão é 2. Mesmo após a análise inicial, cada passagem completa atualiza a média de duração e de abates da fase. Ao atingir o limite, a passagem mais recente substitui a mais antiga. Passagens iniciadas antes da conexão são descartadas da média. Após medir as fases comuns, o manager estima uma rota para atingir a marca final de todas as espécies pendentes usando os abates por passagem e a duração média. A solução contínua é arredondada para clears inteiros e recalculada conforme os abates reais. O painel mostra a rota e o tempo estimado. A última fase do episódio fica reservada ao boss e só é acessada após completar o bestiário. Ao desativar a função, o avanço automático permanece desligado.
+A última fase do episódio fica reservada ao boss e só é acessada após completar o bestiário. Ao desativar a função, o avanço automático permanece desligado.
 
 ## Coleta de eventos
 

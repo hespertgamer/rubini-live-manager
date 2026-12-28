@@ -1,115 +1,74 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import vm from 'node:vm';
-import { createBestiaryProgress, applyBestiaryEvents, planBestiary, bestiaryReport, phaseEfficiency, SAMPLE_RUNS, validSampleRuns } from '../src/bestiary.js';
+import { createBestiaryProgress, applyBestiaryEvents, planBestiary, restoreBestiaryProgress } from '../src/bestiary.js';
 import { bestiaryExpression } from '../src/bestiary-bridge.js';
 import { BestiaryMonitor } from '../src/bestiary-monitor.js';
-import { planEpisodeRoute } from '../src/bestiary-route.js';
 
 function snapshot(overrides = {}) {
   return { perEpisode: 10, current: 1, maximum: 10, auto: false,
+    phaseSpecies: { 1: ['slime'], 2: ['wolf'], 3: ['slime', 'wolf'] },
     bestiary: [{ regiao: 1, aberta: true, monstros: [
       { id: 'slime', proxima_marca: 100, falta: 30 },
       { id: 'wolf', proxima_marca: 100, falta: 10 }
     ] }], ...overrides };
 }
 
-test('planeja o episódio inteiro e começa pela espécie restrita à fase 69', () => {
-  const p = createBestiaryProgress(7);
-  for (let phase = 61; phase <= 69; phase++) p.samples[phase] = [{ kills: {}, seconds: 60 }];
-  p.samples[68] = [{ kills: { gravedigger: 20 }, seconds: 47.56 }];
-  p.samples[69] = [{ kills: { gravedigger: 17.5, 'grim-reaper': 18 }, seconds: 51.52 }];
-  const view = snapshot({ current: 68, maximum: 70, bestiary: [{ regiao: 7, aberta: true, monstros: [
-    { id: 'gravedigger', proxima_marca: 1329, falta: 528 },
-    { id: 'grim-reaper', proxima_marca: 1329, falta: 4 }
-  ] }] });
-  const plan = planBestiary(p, view, 1);
-  assert.equal(plan.phase, 69);
-  assert.ok(plan.decision.route.some(r => r.phase === 69));
-  assert.ok(plan.decision.estimatedSeconds >= plan.decision.lowerBoundSeconds);
+test('conclui todas as espécies da fase escolhida antes de comparar as fases restantes', () => {
+  const progress = createBestiaryProgress(1);
+  const view = snapshot({ current: 1, phaseSpecies: {
+    1: ['slime'], 6: ['slime', 'wolf', 'bat'], 8: ['bat', 'rat'], 10: ['slime', 'wolf']
+  } });
+  const monsters = view.bestiary[0].monstros;
+  monsters.push({ id: 'bat', proxima_marca: 100, falta: 10 }, { id: 'rat', proxima_marca: 100, falta: 5 });
+  const plan = planBestiary(progress, view);
+  assert.equal(plan.phase, 6);
+  assert.deepEqual(plan.decision.candidates.map(row => row.phase), [6, 8, 1]);
+  view.current = 6;
+  monsters[0].proxima_marca = null;
+  monsters[1].proxima_marca = null;
+  const restored = restoreBestiaryProgress(JSON.parse(JSON.stringify(progress)));
+  assert.equal(planBestiary(restored, view).phase, 6);
+  monsters[2].proxima_marca = null;
+  assert.equal(planBestiary(restored, view).phase, 8);
+  monsters[3].proxima_marca = null;
+  assert.equal(planBestiary(restored, view).boss, true);
 });
 
-test('usa a meta final e identifica espécies sem amostras', () => {
-  const p = createBestiaryProgress(1);
-  for (let phase = 1; phase < 10; phase++) p.samples[phase] = [{ kills: { slime: 10 }, seconds: 5 }];
-  const view = snapshot();
-  view.bestiary[0].monstros[0].falta_total = 1000;
-  const plan = planBestiary(p, view, 1);
-  assert.equal(plan.explore, true);
-  assert.deepEqual(plan.decision.unknown, ['wolf']);
-  const route = planEpisodeRoute([{ phase: 1, seconds: 5, monsters: [{ id: 'slime', averageKills: 10 }] }],
-    [{ id: 'slime', falta: 1000 }]);
-  assert.equal(route.route[0].clears, 100);
+test('respeita o episódio, o limite desbloqueado e a reserva do boss', () => {
+  const progress = createBestiaryProgress(2);
+  const view = snapshot({ current: 12, maximum: 14, phaseSpecies: {
+    3: ['slime', 'wolf'], 15: ['slime', 'wolf'], 20: ['wolf']
+  } });
+  view.bestiary[0].regiao = 2;
+  assert.equal(planBestiary(progress, { ...view, phaseSpecies: {} }).action, 'wait');
+  assert.equal(planBestiary(progress, view).phase, 14);
+  view.maximum = 15;
+  assert.equal(planBestiary(progress, view).phase, 15);
+  view.maximum = 20;
+  view.phaseSpecies = { 20: ['wolf'] };
+  assert.equal(planBestiary(progress, view).action, 'wait');
 });
 
-test('calcula abates por segundo usando o tempo total de todas as passagens', () => {
-  const runs = [{ kills: { rato: 10 }, seconds: 10 }, { kills: { rato: 10, lobo: 4 }, seconds: 30 }];
-  const stats = phaseEfficiency(runs);
-  assert.equal(stats.killsPerSecond.rato, 0.5);
-  assert.equal(stats.killsPerSecond.lobo, 0.1);
-  const report = bestiaryReport({ samples: { 1: runs } })[0];
-  assert.equal(report.seconds, 20);
-  assert.equal(report.killsPerSecond.rato, 0.5);
-  assert.equal(phaseEfficiency([runs[0]]).killsPerSecond.rato, 1);
-});
-
-test('prefere maior taxa útil mesmo quando outra fase mata mais por passagem', () => {
-  const p = createBestiaryProgress(1);
-  for (let phase = 1; phase < 10; phase++) p.samples[phase] = [{ kills: {}, seconds: 10 }];
-  p.samples[1] = [{ kills: { slime: 20 }, seconds: 40 }];
-  p.samples[2] = [{ kills: { slime: 10 }, seconds: 10 }];
-  const view = snapshot({ bestiary: [{ regiao: 1, aberta: true,
-    monstros: [{ id: 'slime', proxima_marca: 100, falta: 30 }] }] });
-  assert.equal(planBestiary(p, view, 1).phase, 2);
-});
-
-test('expõe a comparação e a razão usadas pelo planejador', () => {
-  const p = createBestiaryProgress(1);
-  const sampling = planBestiary(p, snapshot(), 2).decision;
-  assert.equal(sampling.mode, 'sampling');
-  assert.equal(sampling.sampling.length, 9);
-  for (let phase = 1; phase < 10; phase++) p.samples[phase] = [{ kills: {}, seconds: 10 }];
-  p.samples[1] = [{ kills: { slime: 20 }, seconds: 40 }];
-  p.samples[2] = [{ kills: { slime: 10, wolf: 5 }, seconds: 10 }];
-  const plan = planBestiary(p, snapshot(), 1);
-  assert.equal(plan.decision.mode, 'farming');
-  assert.equal(plan.decision.target, plan.phase);
-  assert.equal(plan.decision.ranking[0].phase, 2);
-  assert.equal(plan.decision.ranking[0].score, 1.5);
-  assert.equal(plan.decision.ranking[0].monsters[0].rate, 1);
-});
-
-test('mede passagens completas e prioriza abates úteis por segundo', () => {
-  const p = createBestiaryProgress(1);
-  assert.equal(planBestiary(p, snapshot()).phase, 1);
-  applyBestiaryEvents(p, [
-    { type: 'start', phase: 1, at: 0 },
-    { type: 'kill', phase: 1, species: 'slime', at: 500 },
-    { type: 'win', phase: 1, at: 1000 }
-  ], 10);
-  assert.deepEqual(p.samples[1], [{ kills: { slime: 1 }, seconds: 1 }]);
-  for (let phase = 1; phase < 10; phase++) {
-    p.samples[phase] = Array.from({ length: SAMPLE_RUNS }, () => ({
-      kills: phase === 3 ? { wolf: 4 } : { slime: 1 }, seconds: 2
-    }));
-  }
-  assert.equal(planBestiary(p, snapshot()).phase, 3);
-  assert.equal(planBestiary(p, snapshot({ maximum: 1 })).phase, 1);
+test('recupera abates e duração de contas antigas sem voltar a explorar fases', () => {
+  const progress = restoreBestiaryProgress({ episode: 1, samples: {
+    1: [{ kills: { slime: 4 }, seconds: 10 }, { kills: { slime: 2 }, seconds: 20 }]
+  } });
+  assert.deepEqual(progress.stats[1], { kills: { slime: 6 }, seconds: 30 });
+  assert.equal(planBestiary(progress, snapshot()).phase, 3);
 });
 
 test('boss só é liberado com todos os monstros completos e próximo episódio após vitória', () => {
   const p = createBestiaryProgress(1);
-  for (let phase = 1; phase < 10; phase++)
-    p.samples[phase] = [{ kills: {}, seconds: 1 }];
   const complete = snapshot({ bestiary: [{ regiao: 1, aberta: true,
     monstros: [{ id: 'slime', proxima_marca: null, falta: 0 }] }] });
-  assert.equal(planBestiary(p, complete, 1).phase, 10);
-  assert.equal(planBestiary(p, { ...complete, maximum: 9 }, 1).phase, 9);
+  assert.equal(planBestiary(p, complete).phase, 10);
+  assert.equal(planBestiary(p, { ...complete, maximum: 9 }).phase, 9);
   applyBestiaryEvents(p, [{ type: 'win', phase: 10, at: 1000 }], 10);
   assert.equal(p.bossWon, false);
   p.bossAuthorized = true;
   applyBestiaryEvents(p, [{ type: 'win', phase: 10, at: 2000 }], 10);
-  assert.equal(planBestiary(p, { ...complete, maximum: 11 }, 1).episode, 2);
+  assert.equal(planBestiary(p, { ...complete, maximum: 11 }).episode, 2);
   assert.equal(planBestiary(p, snapshot()).boss, undefined);
   assert.equal(planBestiary(p, snapshot({ bestiary: [{ regiao: 1, aberta: true,
     monstros: [{ id: 'x' }] }] })).action, 'wait');
@@ -129,17 +88,37 @@ test('ponte observa eventos, bloqueia avanço e recusa boss incompleto', async (
     location: { origin: 'https://rubini.live', pathname: '/jogos/', href: 'https://rubini.live/jogos/' },
     document: { querySelectorAll: () => [frame] } };
   const run = (action, request) => vm.runInNewContext(bestiaryExpression(action, request), context);
-  assert.equal((await run('read')).auto, true);
+  game.v.bestiary.regioes[0].monstros[0].fases = [2, 5];
+  game.v.bestiary.regioes[0].monstros[1].fases = [5, 7];
+  const initial = await run('read');
+  assert.equal(initial.auto, true);
+  assert.equal(planBestiary(createBestiaryProgress(1), initial).phase, 5);
+  assert.deepEqual(commands, []);
+  game.N.fora_do_simulador_v4 = { janela_de_monstros: { grande_a_partir: 6, grande: 3, pequena: 2 } };
+  game.v.bestiary.regioes[0].monstros = ['a', 'b', 'c', 'd'].map(id => ({ id, proxima_marca: 10, falta: 5 }));
+  const map = (await run('read')).phaseSpecies;
+  assert.equal(map[4].join(','), 'a,b');
+  assert.equal(map[5].join(','), 'b,c');
+  assert.equal(map[7].join(','), 'b,c');
+  assert.equal(map[8].join(','), 'c,d');
+  game.v.bestiary.regioes[0].monstros[2].proxima_marca = null;
+  const updated = await run('read');
+  const decision = planBestiary(createBestiaryProgress(1), updated).decision;
+  assert.deepEqual(decision.candidates.find(row => row.phase === 8).monsters, ['d']);
+  game.N.frenesi = { maximo: 100 };
+  game.e.frenesi = 0;
+  game.v.time = {};
+  frame.contentWindow.MotorRubiniIdle = { ritmoDaFase: (_n, _team, phase) => ({ xp: phase * 10 }) };
+  const training = await run('training', { episode: 2 });
+  assert.equal(training.rates[9], 90);
+  assert.equal(training.rates[10], undefined);
+  assert.deepEqual(commands, []);
   assert.equal((await run('control')).ok, true);
   assert.equal(commands[0].tipo, 'avancar_sozinho');
   assert.equal((await run('control', { phase: 10, episode: 1 })).ok, false);
-  game.v.ritmo = { xp: 750 };
-  assert.equal((await run('read')).xpPerMinute, null);
-  game.v.fase.atual = 1;
   game.e.fase.quedas_seguidas = 2;
   for (const fn of listeners) fn({ tipo: 'caiu', fase: 1 }, false, game);
   const view = await run('read');
-  assert.equal(view.xpPerMinute, 750);
   assert.equal(view.deaths, 2);
   assert.equal(view.events[0].type, 'death');
   for (const fn of listeners) fn({ tipo: 'monstro_morreu', especie: 'slime', monstro: 'comum' }, false, game);
@@ -163,55 +142,21 @@ test('monitor espera bloqueio do avanço antes de selecionar uma fase', async ()
   assert.match(state.bestiary.status, /bloqueado/);
 });
 
-test('continua a exploração atual mesmo quando os monstros daquela fase já terminaram', () => {
-  const p = createBestiaryProgress(1);
-  const view = snapshot({ current: 4, phaseSpecies: { 1: ['slime'], 4: ['wolf'] } });
-  assert.equal(planBestiary(p, view, 1).phase, 4);
-  view.bestiary[0].monstros[1].proxima_marca = null;
-  view.bestiary[0].monstros[1].falta = 0;
-  assert.equal(planBestiary(p, view, 1).phase, 4);
-  assert.equal(validSampleRuns(1), true);
-  assert.equal(validSampleRuns(0), false);
-});
-
-test('mede duas vezes todas as fases desbloqueáveis antes de escolher a mais eficiente', () => {
-  const progress = createBestiaryProgress(1);
-  const view = snapshot({ maximum: 1, phaseSpecies: { 1: ['wolf'] } });
-  const visited = [];
-  let at = 0;
-  for (let step = 0; step < 18; step++) {
-    const plan = planBestiary(progress, view, 2);
-    assert.match(plan.status, /Medindo|Liberando/);
-    const phase = plan.phase;
-    assert.ok(phase <= view.maximum && phase < 10);
-    visited.push(phase);
-    view.current = phase;
-    applyBestiaryEvents(progress, [
-      { type: 'start', phase, at },
-      { type: 'kill', phase, species: phase === 3 ? 'wolf' : 'slime' },
-      { type: 'win', phase, at: at + (phase === 3 ? 1000 : 5000) }
-    ], 10, 2);
-    at += 6000;
-    view.maximum = Math.max(view.maximum, Math.min(phase + 1, 10));
-  }
-  assert.deepEqual(visited, [1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8, 8, 9, 9]);
-  assert.equal(planBestiary(progress, view, 2).phase, 3);
-});
-
-test('não usa passagem parcial e limita a média ao valor escolhido', () => {
+test('só contabiliza passagens completas durante o combate normal', () => {
   const p = createBestiaryProgress(1);
   applyBestiaryEvents(p, [
     { type: 'start', phase: 3, at: 0, partial: true }, { type: 'win', phase: 3, at: 1000 },
     { type: 'kill', phase: 3, species: 'wolf' }, { type: 'win', phase: 3, at: 3000 },
     { type: 'win', phase: 3, at: 5000 }
-  ], 10, 1);
-  assert.deepEqual(p.samples[3], [{ kills: {}, seconds: 2 }]);
+  ], 10);
+  assert.deepEqual(p.stats[3], { kills: { wolf: 1 }, seconds: 4 });
 });
 
 test('duas mortes na mesma fase priorizam o clear com mais abates úteis por segundo', () => {
   const p = createBestiaryProgress(1);
-  p.samples[1] = [{ kills: { slime: 4 }, seconds: 10 }];
-  p.samples[2] = [{ kills: { wolf: 3 }, seconds: 2 }];
+  p.cleared = [1, 2];
+  p.stats[1] = { kills: { slime: 4 }, seconds: 10 };
+  p.stats[2] = { kills: { wolf: 3 }, seconds: 2 };
   const view = snapshot({ current: 3 });
   applyBestiaryEvents(p, [
     { type: 'death', phase: 2 }, { type: 'switch', phase: 3 }, { type: 'death', phase: 3 }
@@ -231,7 +176,7 @@ test('um clear parcial conta para escolher a fase sem entrar na média', () => {
   applyBestiaryEvents(p, [
     { type: 'start', phase: 1, partial: true, at: 0 }, { type: 'win', phase: 1, at: 1000 }
   ], 10);
-  assert.deepEqual(p.samples, {});
+  assert.deepEqual(p.stats, {});
   assert.equal(planBestiary(p, snapshot({ current: 2, deaths: 2 })).phase, 1);
 });
 
@@ -239,18 +184,19 @@ test('compara XP/min sem clears e retoma o episódio após duas horas, mesmo ap�
   const account = { bestiaryEnabled: true };
   const store = { get: () => account, save: async () => {} };
   const view = snapshot({ ok: true, current: 4, maximum: 4, perEpisode: 3, deaths: 2,
+    phaseSpecies: { 4: ['b'] },
     bestiary: [{ regiao: 1, aberta: true, monstros: [{ id: 'a', proxima_marca: null }] },
       { regiao: 2, aberta: true, monstros: [{ id: 'b', proxima_marca: 10, falta: 5 }] }] });
   const visits = [];
   const evaluate = async (_page, expression) => {
     if (expression.endsWith('("read",{})')) return { ...view };
+    if (expression.includes('("training",')) return { ok: true, rates: { 1: 50, 2: 90, 3: 60 } };
     const request = JSON.parse(expression.match(/\("control",(.*)\)$/)[1]);
     assert.equal(request.episode, Math.ceil(request.phase / 3));
     if (request.trackOnly) return { ok: true };
     visits.push(request.phase);
     view.current = request.phase;
     view.deaths = 0;
-    view.xpPerMinute = [0, 50, 90, 60][view.current];
     return { ok: true };
   };
   let monitor = new BestiaryMonitor(store, evaluate);
@@ -258,19 +204,19 @@ test('compara XP/min sem clears e retoma o episódio após duas horas, mesmo ap�
   await tick();
   monitor = new BestiaryMonitor(store, evaluate);
   for (let i = 0; i < 4; i++) await tick();
-  assert.deepEqual(visits, [1, 2, 3, 2]);
+  assert.deepEqual(visits, [2]);
   const saved = account.bestiaryProgress;
   assert.equal(saved.episode, 2);
   assert.deepEqual(saved.leveling.rates, { 1: 50, 2: 90, 3: 60 });
   const deadline = saved.leveling.retryAt;
   assert.ok(deadline > Date.now() + 7190000);
-  assert.equal(planBestiary(saved, view, 2, deadline - 1).phase, 2);
-  assert.equal(planBestiary(saved, view, 2, deadline).phase, 4);
+  assert.equal(planBestiary(saved, view, deadline - 1).phase, 2);
+  assert.equal(planBestiary(saved, view, deadline).phase, 4);
   saved.leveling.retryAt = Date.now() - 1;
   monitor = new BestiaryMonitor(store, evaluate);
   await tick();
   await tick();
-  assert.deepEqual(visits, [1, 2, 3, 2, 4]);
+  assert.deepEqual(visits, [2, 4]);
   assert.equal(account.bestiaryProgress.leveling, undefined);
 });
 

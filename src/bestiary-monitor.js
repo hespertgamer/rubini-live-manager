@@ -1,7 +1,7 @@
 import { evaluatePage } from './chrome.js';
 import { bestiaryExpression } from './bestiary-bridge.js';
 import { huntMode } from './accounts.js';
-import { createBestiaryProgress, applyBestiaryEvents, planBestiary, bestiaryReport, validSampleRuns, SAMPLE_RUNS } from './bestiary.js';
+import { createBestiaryProgress, applyBestiaryEvents, planBestiary, restoreBestiaryProgress } from './bestiary.js';
 
 export class BestiaryMonitor {
   constructor(store, evaluate = evaluatePage, onAction = async () => {}) {
@@ -35,14 +35,13 @@ export class BestiaryMonitor {
       if (!Number.isSafeInteger(per) || per < 2 || !Number.isSafeInteger(snapshot.current)) {
         state.bestiary = { status: 'Aguardando dados das fases.' }; return;
       }
-      const limit = validSampleRuns(account.bestiarySamples) ? account.bestiarySamples : SAMPLE_RUNS;
       work.history ||= { ...(account.bestiaryHistory || {}) };
       const currentEpisode = Math.ceil(snapshot.current / per);
       let reconciled = false;
       const restore = episode => {
         const saved = account.bestiaryProgress?.episode === episode
           ? account.bestiaryProgress : work.history[episode];
-        return saved?.samples ? { ...saved, active: null, bossAuthorized: false } : createBestiaryProgress(episode);
+        return saved ? restoreBestiaryProgress(saved) : createBestiaryProgress(episode);
       };
       if (!work.progress) {
         const saved = account.bestiaryProgress;
@@ -71,15 +70,15 @@ export class BestiaryMonitor {
         return;
       }
       const before = JSON.stringify({ ...progress, active: null });
-      for (const runs of Object.values(progress.samples)) {
-        if (runs.length > limit) runs.splice(0, runs.length - limit);
+      if (!training) applyBestiaryEvents(progress, snapshot.events || [], per);
+      let plan = planBestiary(progress, snapshot);
+      if (progress.leveling && !progress.leveling.target) {
+        const training = await this.evaluate(page, bestiaryExpression('training', { episode: progress.episode }),
+          { awaitPromise: true });
+        if (training?.ok) plan = planBestiary(progress, { ...snapshot, trainingRates: training.rates });
       }
-      delete progress.explorePhase;
-      if (!training) applyBestiaryEvents(progress, snapshot.events || [], per, limit);
-      const plan = planBestiary(progress, snapshot, limit);
       state.bestiary = { status: plan.status, episode: progress.episode, perEpisode: per,
-        measured: Object.values(progress.samples).reduce((sum, runs) => sum + runs.length, 0),
-        report: bestiaryReport(progress), decision: plan.decision };
+        decision: plan.decision };
       if (plan.action === 'next') {
         const result = await this.evaluate(page, bestiaryExpression('control', {
           phase: (plan.episode - 1) * per + 1, episode: plan.episode, from: snapshot.current

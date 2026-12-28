@@ -492,7 +492,7 @@ function phaseLabel(phase, perEpisode = 10, position) {
   return 'Episódio ' + episode + ' · Fase ' + stage;
 }
 const huntUnits = { exp: 'XP/min', gold: 'moedas/min', bag: 'bags/min' };
-const huntLabels = { exp: 'Por EXP', gold: 'Por Gold', bag: 'Por Bag', bestiary: 'Por Bestiário' };
+const huntLabels = { exp: 'Por EXP', gold: 'Por Gold', bag: 'Por Bag', bestiary: 'Por Bestiário', upgrade: 'Por Melhoria' };
 const huntNumber = new Intl.NumberFormat('pt-BR', { maximumFractionDigits: 3 });
 
 function huntIndicator() {
@@ -543,6 +543,8 @@ function huntPanel(account) {
   const options = el('div', null, 'hunt-options');
   const details = el('div', null, 'hunt-details');
   const status = live(el('p'), a => {
+    if (a.huntMode === 'upgrade') return 'Por Melhoria · ' +
+      (a.identity?.connected && a.hunt?.status || 'Aguardando conexão com o jogo.');
     if (a.huntMode === 'bestiary') return 'Por Bestiário ativo · ' + (a.bestiary?.status || 'Aguardando combate.');
     if (!huntUnits[a.huntMode]) return 'Hunt automática desativada.';
     const hunt = a.hunt;
@@ -557,9 +559,12 @@ function huntPanel(account) {
   function show(selected) {
     for (const [key, choice] of buttons) choice.setAttribute('aria-pressed', String(key === selected));
     details.replaceChildren();
+    if (selected === 'upgrade') {
+      details.append(upgradeSetting(account));
+      return;
+    }
     if (selected === 'bestiary') {
-      details.append(el('p', 'Mede os abates por espécie e escolhe uma rota para completar o bestiário do episódio.'),
-        bestiarySetting(account));
+      details.append(el('p', 'Prioriza a fase liberada com mais espécies pendentes e fica nela até concluir o bestiário de todas elas.'));
     } else {
       details.append(el('p', 'Ao ativar, escolhe a fase que mais rende em ' + huntUnits[selected] +
         ' e reavalia a cada 30 minutos.'));
@@ -582,22 +587,99 @@ function huntPanel(account) {
   show(mode === 'off' ? 'exp' : mode);
   return panel;
 }
-function bestiarySetting(account) {
-  const box = el('div', null, 'setting');
-  const label = el('label', null, 'threshold-label'), input = el('input');
-  input.type = 'number'; input.min = '1'; input.max = '20'; input.step = '1';
-  input.value = account.bestiarySamples ?? 2; input.dataset.bestiarySamples = '';
-  input.onchange = () => {
-    const value = input.valueAsNumber;
-    if (!input.checkValidity() || !Number.isSafeInteger(value)) {
-      input.reportValidity(); input.value = account.bestiarySamples ?? 2; return;
-    }
-    void run(() => api('accounts/' + account.id + '/update', { bestiarySamples: value }));
+function upgradeSetting(account) {
+  const form = el('form', null, 'upgrade-setting');
+  const items = el('datalist');
+  items.id = 'upgrade-equipment';
+  let signature;
+  const updateItems = a => {
+    const equipment = a.identity?.equipment || [];
+    const locked = a.identity?.locked || [];
+    const next = JSON.stringify([equipment, locked]);
+    if (next === signature) return;
+    signature = next;
+    const byName = new Map(equipment.map(item => [item.name, item]));
+    for (const item of locked) byName.set(item.name, { ...byName.get(item.name), ...item, locked: true });
+    items.replaceChildren(...Array.from(byName.values(), item => {
+      const option = el('option');
+      option.value = item.name;
+      option.label = item.locked
+        ? [item.family, 'Travado', item.hero, item.power + ' de poder'].filter(Boolean).join(' · ')
+        : item.family;
+      return option;
+    }));
   };
-  input.onblur = () => void refresh().catch(showError);
-  label.append(document.createTextNode('Últimas passagens por fase para média'), input);
-  box.append(label);
-  return box;
+  updateItems(account);
+  liveBindings.push(a => { if (form.isConnected) updateItems(a); });
+  const field = (key, title, example) => {
+    const label = el('label', title), input = el('input');
+    input.type = 'text';
+    input.required = true;
+    input.maxLength = 120;
+    input.placeholder = example;
+    input.value = account.upgrade?.[key] || '';
+    input.setAttribute('list', items.id);
+    input.dataset.upgradeItem = key;
+    label.append(input);
+    form.append(label);
+    return input;
+  };
+  const food = field('food', 'Nome do item food', 'Wand of Defiance');
+  const target = field('target', 'Nome do item a melhorar', 'Cobra Wand');
+  const phases = el('datalist');
+  phases.id = 'upgrade-phases';
+  const phaseField = (key, title, fallback) => {
+    const label = el('label', title), input = el('input');
+    input.type = 'text';
+    input.value = account.upgrade?.[key] || '';
+    input.placeholder = fallback;
+    input.pattern = '[1-9]\\d{0,5}-[1-9]\\d{0,5}';
+    input.maxLength = 13;
+    input.dataset.upgradeItem = key;
+    input.setAttribute('list', phases.id);
+    label.append(input);
+    form.append(label);
+    return input;
+  };
+  const farmPhase = phaseField('farmPhase', 'Fase de farm das bags (opcional)', '7-5');
+  const phase = phaseField('phase', 'Fase de destino da melhoria (opcional)', 'Última fase liberada');
+  let lastMaximum, lastPer;
+  const updatePhases = a => {
+    const { maximum, perEpisode } = a.identity || {};
+    if (lastMaximum === maximum && lastPer === perEpisode) return;
+    lastMaximum = maximum;
+    lastPer = perEpisode;
+    phases.replaceChildren();
+    if (!maximum || !perEpisode) return;
+    for (let n = maximum; n >= 1; n--) {
+      const option = el('option');
+      option.value = Math.ceil(n / perEpisode) + '-' + ((n - 1) % perEpisode + 1);
+      phases.append(option);
+    }
+  };
+  updatePhases(account);
+  liveBindings.push(a => { if (form.isConnected) updatePhases(a); });
+  form.append(phases, el('p', 'Use o formato 8-3. Com os campos vazios, o farm acontece na 7-5 e a melhoria na última fase liberada.'));
+  const active = account.huntMode === 'upgrade';
+  const submit = el('button', active ? 'Salvar alterações' : 'Ativar Por Melhoria');
+  submit.type = 'submit';
+  form.append(items, el('p', 'Digite dois nomes diferentes e trave os dois itens no jogo. ' +
+    'Escolha peças da mesma família, como duas armas, dois elmos ou duas armaduras, que o mesmo personagem possa equipar. ' +
+    'Quando aparecer “A próxima bag traz um item melhor”, o manager vai à fase de destino com o equipamento mais forte disponível no espaço. ' +
+    'O item a melhorar entra quando o campeão ou o boss final chega a 5% de vida ou menos. ' +
+    'Após a melhoria, volta à fase de farm. O avanço automático é desligado. ' +
+    'Se o inventário automático estiver ativo, ele abre as bags e guarda os itens durante o ciclo.'), submit);
+  form.onsubmit = async event => {
+    event.preventDefault();
+    submit.disabled = true;
+    try {
+      const upgrade = { food: food.value.trim(), target: target.value.trim() };
+      if (farmPhase.value.trim()) upgrade.farmPhase = farmPhase.value.trim();
+      if (phase.value.trim()) upgrade.phase = phase.value.trim();
+      await run(() => api('accounts/' + account.id + '/update', { huntMode: 'upgrade', upgrade }));
+    } finally { submit.disabled = false; }
+  };
+  return form;
 }
 function bestiaryDecisionPanel(account) {
   const panel = el('section', null, 'decision-panel');
@@ -619,48 +701,17 @@ function bestiaryDecisionPanel(account) {
           'sample-chip' + (Number(phase) === d.target ? ' complete' : '')));
       panel.append(rates);
     }
-    if (d.mode === 'sampling') {
-      panel.append(el('p', 'Coletando amostras antes de comparar a eficiência.'));
-      const progress = el('div', null, 'sample-grid');
-      for (const row of d.sampling || [])
-        progress.append(el('span', phaseLabel(row.phase, per) + ' · ' + row.runs + '/' + row.target,
-          'sample-chip' + (row.runs >= row.target ? ' complete' : '')));
-      panel.append(progress);
-    }
-    if (d.route?.length) {
-      panel.append(el('p', 'Tempo estimado da rota completa · ' + number(d.estimatedSeconds / 60) +
-        ' min · limite contínuo ' + number(d.lowerBoundSeconds / 60) + ' min', 'decision-target'));
-      panel.append(el('p', 'Rota prevista em clears inteiros · recalculada conforme os abates reais.', 'section-help'));
-      const route = el('div', null, 'sample-grid');
-      for (const step of d.route)
-        route.append(el('span', phaseLabel(step.phase, per) + ' · ' + step.clears + ' clears',
-          'sample-chip' + (step.phase === d.target ? ' complete' : '')));
-      panel.append(route);
-    }
-    if (d.unknown?.length)
-      panel.append(el('p', 'Sem amostras de abate para ' + d.unknown.join(', ') + '. Explorando fases.', 'warning'));
-    if (d.ranking?.length) {
-      panel.append(el('p', 'Comparação por espécie. A rota considera o tempo para completar todos os monstros pendentes.', 'section-help'));
-      const table = el('table'), head = el('tr');
-      for (const title of ['Episódio e fase', 'Tempo médio', 'Clears previstos', 'Abates por segundo']) head.append(el('th', title));
-      const thead = el('thead'); thead.append(head); table.append(thead);
-      const body = el('tbody');
-      for (const row of d.ranking) {
-        const tr = el('tr', null, row.phase === d.target ? 'chosen-phase' : '');
-        const planned = d.route?.find(step => step.phase === row.phase);
-        const species = row.monsters.filter(m => m.rate > 0).map(m =>
-          m.id + ' ' + number(m.rate) + '/s (faltam ' + number(m.remaining) + ')').join(' · ') || 'Nenhum abate útil medido';
-        tr.append(el('td', phaseLabel(row.phase, per) + (row.phase === d.target ? ' · escolhida' : '')),
-          el('td', number(row.seconds) + ' s'), el('td', planned ? String(planned.clears) : '—'), el('td', species));
-        body.append(tr);
-      }
-      table.append(body); panel.append(table);
+    if (d.candidates?.length) {
+      const phases = el('div', null, 'sample-grid');
+      for (const row of d.candidates)
+        phases.append(el('span', phaseLabel(row.phase, per) + ' · ' + row.monsters.join(', '),
+          'sample-chip' + (row.phase === d.target ? ' complete' : '')));
+      panel.append(phases);
     }
   };
   liveBindings.push(update); update(account); return panel;
 }
 let previous = '';
-const openReports = new Set();
 const historyDialog = document.querySelector('#history-dialog');
 const historyFilter = document.querySelector('#history-filter');
 const historyPhase = document.querySelector('#history-phase');
@@ -671,7 +722,7 @@ const actionLabels = {
   bestiary_lock: 'Bloqueio do avanço automático', bestiary_phase: 'Troca de fase do bestiário',
   hunt_exp: 'Hunt por EXP', hunt_gold: 'Hunt por Gold', hunt_bag: 'Hunt por Bag',
   owl: 'Bênção da Coruja',
-  bags_open: 'Abertura de bags', bags_skip: 'Pular animação', bags_equip: 'Equipar recomendados',
+  bags_open: 'Abertura de bags', bags_skip: 'Pular animação', bags_equip: 'Equipar recomendados', bags_keep: 'Guardar itens',
   bags_sell: 'Venda', bags_dismantle: 'Desmanche', settings: 'Configuração alterada',
   open_browser: 'Abrir navegador', login_browser: 'Login manual'
 };
@@ -958,7 +1009,7 @@ function renderNavigation(accounts) {
 function workspaceKey(a) {
   return JSON.stringify([a.id, a.displayName, a.source, a.browser, !!a.identity?.connected, a.identity?.nickname,
     a.identity?.tierCatalog, a.furyEnabled, a.furyMode, a.inventoryMode, a.bagsEnabled, a.bagThreshold, a.inventoryRules,
-    a.huntMode, a.bestiarySamples, a.eventsEnabled, a.streamChestEnabled, a.tierEnabled, a.tierSelections, a.recoveryEnabled, activeTab]);
+    a.huntMode, a.upgrade, a.eventsEnabled, a.streamChestEnabled, a.tierEnabled, a.tierSelections, a.recoveryEnabled, activeTab]);
 }
 function renderWorkspace() {
   const account = latestAccounts.find(a => a.id === selectedId);
@@ -967,7 +1018,7 @@ function renderWorkspace() {
   currentAccount = account;
   if (signature === previous) { liveBindings.forEach(update => update(account)); return; }
   // Preserve in-progress numeric edits during polling.
-  if (document.querySelector('#dialog').open || document.activeElement?.matches('[data-bag-threshold], [data-bestiary-samples]')) {
+  if (document.querySelector('#dialog').open || document.activeElement?.matches('[data-bag-threshold], [data-upgrade-item]')) {
     liveBindings.forEach(update => update(account)); return;
   }
   previous = signature; liveBindings = [];
@@ -1033,26 +1084,6 @@ function renderWorkspace() {
     }));
   } else if (activeTab === 'hunt') {
     content.append(huntPanel(account), bestiaryDecisionPanel(account));
-    const details = el('details', null, 'report');
-    details.open = openReports.has(account.id);
-    details.ontoggle = () => details.open ? openReports.add(account.id) : openReports.delete(account.id);
-    let reportSignature = '';
-    const updateReport = a => {
-      const signature = JSON.stringify([a.huntMode, a.bestiary?.episode, a.bestiary?.perEpisode, a.bestiary?.report]);
-      if (signature === reportSignature) return;
-      reportSignature = signature;
-      details.hidden = a.huntMode !== 'bestiary' || !a.bestiary?.report?.length;
-      details.replaceChildren(el('summary', 'Medições do episódio ' + (a.bestiary?.episode ?? '—')));
-      for (const row of a.bestiary?.report || []) {
-        const format = n => new Intl.NumberFormat('pt-BR', { maximumFractionDigits: 3 }).format(n);
-        const kills = Object.entries(row.kills).map(([id, n]) => id + ' · média ' + format(n) +
-          ' · ' + (row.killsPerSecond?.[id] == null ? 'taxa indisponível'
-            : format(row.killsPerSecond[id]) + '/s')).join(' | ') || 'Sem abates registrados';
-        details.append(el('p', phaseLabel(row.phase, a.bestiary.perEpisode) + ' · ' + row.runs + ' passagens · média ' + row.seconds + 's'),
-          el('p', 'Abates por monstro e eficiência · ' + kills));
-      }
-    };
-    liveBindings.push(updateReport); updateReport(account); content.append(details);
   } else if (activeTab === 'heroes') {
     content.append(el('h3', 'Personagens ativos'), el('p', 'Níveis da formação em campo.', 'section-help'));
     const heroes = el('ul', null, 'heroes');

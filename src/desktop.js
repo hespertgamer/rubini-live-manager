@@ -82,7 +82,10 @@ if (!app.requestSingleInstanceLock()) {
           return { ok: true };
         }
         const previous = inventoryMode(store.get(id));
-        const changingHunt = 'huntMode' in body || 'bestiaryEnabled' in body;
+        const changingHunt = 'huntMode' in body || 'bestiaryEnabled' in body || 'upgrade' in body;
+        const changingUpgrade = changingHunt && (huntMode(store.get(id)) === 'upgrade' || body.huntMode === 'upgrade');
+        if (changingUpgrade && monitor.bagBusy.has(id))
+          throw new Error('Aguarde o inventário terminar a operação antes de trocar a hunt.');
         if (changingHunt && (monitor.hunt.busy.has(id) || monitor.state(id).owl?.pending))
           throw new Error('Hunt ou compra da Bênção da Coruja em andamento. Tente novamente em instantes.');
         if (('inventoryMode' in body || 'bagsEnabled' in body) && monitor.bagBusy.has(id))
@@ -92,10 +95,10 @@ if (!app.requestSingleInstanceLock()) {
         if ((body.tierEnabled === true || 'tierSelections' in body) && monitor.bagBusy.has(id))
           throw new Error('Inventário em operação. Aguarde para alterar a seleção de tier.');
         await store.update(id, body);
-        if (['furyEnabled', 'furyMode', 'tierEnabled', 'tierSelections', 'resetTierAttempts'].some(key => key in body))
+        if (changingUpgrade || ['furyEnabled', 'furyMode', 'tierEnabled', 'tierSelections', 'resetTierAttempts'].some(key => key in body))
           await monitor.syncGame(id, body.resetTierAttempts === true);
         await monitor.logAction(id, 'settings', 'ok', { fields: Object.keys(body).filter(k =>
-          ['furyEnabled', 'furyMode', 'inventoryMode', 'inventoryRules', 'bagThreshold', 'huntMode', 'bestiaryEnabled', 'bestiarySamples', 'eventsEnabled', 'streamChestEnabled',
+          ['furyEnabled', 'furyMode', 'inventoryMode', 'inventoryRules', 'bagThreshold', 'huntMode', 'upgrade', 'bestiaryEnabled', 'eventsEnabled', 'streamChestEnabled',
             'tierEnabled', 'tierSelections', 'recoveryEnabled', 'resetTierAttempts'].includes(k)) });
         if (previous !== inventoryMode(store.get(id))) monitor.resetBags(id);
         if (changingHunt) {

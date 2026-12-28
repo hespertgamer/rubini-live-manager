@@ -151,7 +151,7 @@ export async function bagOperation(operation, tierSelections = [], rules = null,
     ? space.casas : space && !space.sem_limite && Number.isSafeInteger(space.colunas) &&
       Number.isSafeInteger(space.linhas) && space.colunas > 0 && space.linhas > 0
       ? space.colunas * space.linhas : null;
-  if (operation === 'inspect') return { ok: true, count: queue.length, items: items.length,
+  if (operation === 'inspect') return { ok: true, count: queue.length, items: items.length, full: game.v.bags.cheia,
     capacity,
     eligible: eligible().length, recommended: Math.max(recommendations().length, items.filter(improved).length,
       summaryEquip && !summaryEquip.disabled ? 1 : 0),
@@ -206,7 +206,10 @@ export async function bagOperation(operation, tierSelections = [], rules = null,
     return true;
   }
   let result;
-  if (operation === 'open') {
+  if (operation === 'keep') {
+    await closeSummary();
+    return { ok: true };
+  } else if (operation === 'open') {
     if (!queue.length) return { ok: false, reason: 'Sem bags.' };
     await closeSummary();
     const key = queue.length === 1 ? 'abrir-bag' : 'abrir-todas';
@@ -271,7 +274,9 @@ export const bagExpression = (operation, tierSelections = [], rules = null) => {
   return `(async () => {
     const watcher = globalThis.__rubiniGame || globalThis.window?.__rubiniGame;
     if (!watcher) return ${call};
-    if (watcher.tierPending) return { tierPending: true };
+    const upgrade = globalThis.window?.__rubiniUpgrade;
+    if (watcher.tierPending || upgrade?.upgradePending || watcher.inventoryBusy ||
+        (upgrade && ['equip', 'sell', 'dismantle'].includes(${JSON.stringify(operation)}))) return { tierPending: true };
     watcher.inventoryBusy = true;
     try { return await ${call}; }
     finally { watcher.inventoryBusy = false; }
@@ -280,7 +285,7 @@ export const bagExpression = (operation, tierSelections = [], rules = null) => {
 
 // One operation per cycle. Failures require re-enabling the feature to avoid
 // repeating a mutation whose delivery may be uncertain.
-export function nextBagStep(cycle, inventory, threshold = DEFAULT_BAG_THRESHOLD, mode = 'dismantle') {
+export function nextBagStep(cycle, inventory, threshold = DEFAULT_BAG_THRESHOLD, mode = 'dismantle', keepItems = false) {
   if (!['sell', 'dismantle'].includes(mode)) return { action: 'wait', status: 'Inventário automático desativado.' };
   if (!validBagThreshold(threshold)) threshold = DEFAULT_BAG_THRESHOLD;
   if (!inventory.ok) return { action: 'wait', status: inventory.reason };
@@ -292,12 +297,14 @@ export function nextBagStep(cycle, inventory, threshold = DEFAULT_BAG_THRESHOLD,
     return { action: 'advance', phase: 'equip', status: 'Verificando equipamentos.' };
   }
   if (inventory.busy) return { action: 'wait', status: 'Aguardando o jogo.' };
+  if (keepItems && cycle.phase !== 'idle') return { action: 'keep', status: 'Guardando itens da hunt por melhoria.' };
   if (cycle.phase === 'idle') {
-    if (inventory.count === 0 && Number.isSafeInteger(inventory.capacity) && inventory.capacity > 0 &&
+    if (!keepItems && inventory.count === 0 && Number.isSafeInteger(inventory.capacity) && inventory.capacity > 0 &&
         inventory.items * 2 >= inventory.capacity && (inventory.eligible || inventory.recommended)) {
       return { action: 'advance', phase: 'equip', status: 'Bolsa com pelo menos 50% de ocupação · verificando equipamentos.' };
     }
-    if (inventory.count < threshold) return { action: 'wait', status: 'Aguardando ' + threshold + ' bags (' + inventory.count + '/' + threshold + ').' };
+    if (inventory.count < threshold && !(keepItems && inventory.full && inventory.count > 0))
+      return { action: 'wait', status: 'Aguardando ' + threshold + ' bags (' + inventory.count + '/' + threshold + ').' };
     return { action: 'open', status: 'Abrindo bags.' };
   }
   if (cycle.phase === 'equip') return !cycle.equipmentVerified || inventory.recommended

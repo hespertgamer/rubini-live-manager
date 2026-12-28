@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { legacyExpression, planRedistribution } from './legacy-apply.js';
 import { findProfilePages, inspectProfileTargets, evaluatePage, openProfile, openLoginProfile, isProfileRunning, discoverBrowserProfiles } from './chrome.js';
 import { gameWatcherExpression } from './fury-action.js';
+import { upgradeWatcherExpression } from './upgrade-hunt.js';
 import { identityExpression, gameTelemetryExpression } from './telemetry.js';
 import { bagExpression, nextBagStep, DEFAULT_BAG_THRESHOLD } from './bags.js';
 import { RecoveryMonitor } from './recovery.js';
@@ -13,6 +14,19 @@ import { streamChestExpression } from './stream-chest.js';
 import { tierAttemptKey, tierResource } from './tier.js';
 import { clearHistoryExpression } from './history.js';
 import { gradeCatalog, lootExpression } from './loot.js';
+
+// An open page may still have the combined watcher from a previous manager run.
+function combatExpression(settings) {
+  return `(() => {
+    const watcher = window.__rubiniGame;
+    if (watcher?.checks && !Array.isArray(watcher.checks)) {
+      watcher.stopUpgrade?.();
+      watcher.upgrade = null;
+      watcher.checks = [];
+    }
+    return ${gameWatcherExpression(settings)};
+  })()`;
+}
 
 export class FuryMonitor {
   constructor(store, history = null) {
@@ -261,7 +275,8 @@ export class FuryMonitor {
       if (cycle.halted) {
         state.bags = { status: cycle.error, halted: true }; return;
       }
-      const step = nextBagStep(cycle, inventory, account.bagThreshold ?? DEFAULT_BAG_THRESHOLD, mode);
+      const keepItems = huntMode(account) === 'upgrade';
+      const step = nextBagStep(cycle, inventory, account.bagThreshold ?? DEFAULT_BAG_THRESHOLD, mode, keepItems);
       state.bags = { status: step.status, count: inventory.count ?? null };
       if (step.action === 'advance') {
         cycle.phase = step.phase;
@@ -272,7 +287,8 @@ export class FuryMonitor {
       if (step.action === 'equip' && ++cycle.equips > 3)
         throw new Error('Recomendações persistem. Revise a bolsa antes de reativar.');
       const current = this.store.get(id);
-      if (inventoryMode(current) !== mode || current.inventoryRules?.[mode] !== rules) return;
+      if (inventoryMode(current) !== mode || current.inventoryRules?.[mode] !== rules ||
+          (huntMode(current) === 'upgrade') !== keepItems) return;
       if (['dismantle', 'sell'].includes(step.action) && !cycle.equipmentVerified)
         throw new Error('Equipamento ainda não verificado. Desmanche bloqueado.');
       attemptedAction = step.action;
@@ -283,6 +299,10 @@ export class FuryMonitor {
       if (step.action === 'open') {
         cycle.phase = 'animation'; cycle.equips = 0; cycle.equipmentVerified = false;
         cycle.animationDeadline = Date.now() + 45000;
+      }
+      if (step.action === 'keep') {
+        cycle.phase = 'idle';
+        cycle.equipmentVerified = false;
       }
       if (step.action === 'equip') {
         if (!result.equipmentVerified) throw new Error('Equipamento não confirmado. Desmanche bloqueado.');
@@ -328,6 +348,7 @@ export class FuryMonitor {
     const account = this.store.get(id);
     const state = this.state(id);
     const selections = account.tierEnabled && !this.removing.has(id) ? account.tierSelections : [];
+    const upgrade = huntMode(account) === 'upgrade' && !this.removing.has(id) ? account.upgrade : null;
     const settings = { selections, reset, attempts: account.tierAttempts || [],
       enabled: account.furyEnabled && !this.removing.has(id),
       mode: account.furyMode || 'all', nickname: state.identity?.nickname?.toLowerCase() };
@@ -337,7 +358,12 @@ export class FuryMonitor {
         this.tierMigrated.add(id);
         settings.attempts = account.tierAttempts || [];
       }
-      const result = await evaluatePage(page, gameWatcherExpression(settings));
+      const result = await evaluatePage(page, combatExpression(settings));
+      if (upgrade || state.hunt?.mode === 'upgrade') {
+        const status = await evaluatePage(page, upgradeWatcherExpression(upgrade, settings.nickname))
+          .catch(error => 'Melhoria · ' + error.message);
+        if (upgrade) state.hunt = { mode: 'upgrade', status };
+      }
       if (selections?.length) {
         state.tier = { ...state.tier, status: result.tierStatus || 'Aguardando equipamento.' };
       }
@@ -366,12 +392,17 @@ export class FuryMonitor {
       }
     } catch (error) {
       state.status = 'Monitor · ' + error.message;
+      if (upgrade) state.hunt = { mode: 'upgrade', status: state.status };
       if (selections?.length) state.tier = { ...state.tier, status: state.status };
     }
   }
   stopGame(id) {
     const page = this.eventPages.get(id);
-    if (page) void evaluatePage(page, gameWatcherExpression({ enabled: false })).catch(() => {});
+    if (page) {
+      void evaluatePage(page, combatExpression({ enabled: false })).catch(() => {});
+      if (this.state(id).hunt?.mode === 'upgrade')
+        void evaluatePage(page, upgradeWatcherExpression(null)).catch(() => {});
+    }
     this.eventPages.delete(id);
   }
   async runStreamChest(id) {
