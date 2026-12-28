@@ -28,6 +28,159 @@ export function calculateLootOdds(motor, numbers, config, heroes, luck, itemId, 
   return rows.sort((a, b) => b.probability - a.probability || a.region - b.region);
 }
 
+// Model the distinct reward paths in motor.js. Probabilities are conditional
+// on receiving/opening the named container, except for phase and boss rewards.
+export function calculateLootSources(motor, N, config, heroes, luck, itemId, maximum, state = {}) {
+  const slots = N.equipamento.espacos, grades = N.equipamento.raridades;
+  const catalog = config.itens.itens, per = N.fases.por_regiao;
+  const item = catalog.find(i => i.id === itemId);
+  if (!item || !heroes.length || !slots.length || !Number.isSafeInteger(per)) return [];
+  const rank = name => grades.findIndex(g => g.nome === name);
+  const sources = [];
+  const forced = state.forced;
+  const countDistribution = (min, max, extra = 0) => {
+    const result = [];
+    for (let n = min; n <= max; n++) {
+      const base = 1 / (max - min + 1), whole = Math.floor(extra), fraction = extra - whole;
+      result.push([n + whole, base * (1 - fraction)]);
+      if (fraction) result.push([n + whole + 1, base * fraction]);
+    }
+    return result;
+  };
+  const definitions = [
+    { id: 'bag', name: 'Mystic bag', column: 'chance_na_bag', min: N.bag.itens_min,
+      max: N.bag.itens_max, extra: (N.bag.itens_por_heroi_a_mais || 0) * (heroes.length - 1),
+      note: 'Bag de boss de fase. Pode incluir a garantia periódica de melhoria.' },
+    { id: 'bossChest', name: 'Baú do boss', column: 'chance_no_bau_do_boss',
+      min: N.bau_do_boss?.itens_min, max: N.bau_do_boss?.itens_max,
+      extra: (N.bau_do_boss?.itens_por_heroi_a_mais || 0) * (heroes.length - 1),
+      minimum: N.bau_do_boss?.grade_minima, lastStage: true,
+      note: 'Última fase do episódio, com carga disponível. A primeira visita também pode elevar a grade mínima. O jogo pode substituir uma peça para garantir melhoria.' },
+    { id: 'event', name: 'Baú perdido (evento)', column: 'chance_no_bau',
+      min: N.eventos?.tipos?.find(t => t.id === 'bau_perdido')?.itens,
+      max: N.eventos?.tipos?.find(t => t.id === 'bau_perdido')?.itens,
+      note: 'Clique no evento Baú perdido durante a hunt. A chance abaixo é por evento coletado.' },
+    { id: 'chest', name: 'Baú de espera', column: 'chance_no_bau', min: N.bau?.itens,
+      max: N.bau?.itens, note: 'Baú disponível após acumular a espera exigida pelo jogo.' },
+    { id: 'champion', name: 'Baú do campeão', column: 'chance_no_bau',
+      min: N.ondas?.hordas?.campeao?.itens_do_bau, max: N.ondas?.hordas?.campeao?.itens_do_bau,
+      note: 'Abra o baú com os fragmentos de campeões.' }
+  ];
+  for (const d of definitions) if (Number.isSafeInteger(d.min) && d.min > 0 && d.max >= d.min &&
+      (d.id !== 'bossChest' || N.bau_do_boss?.ligado)) sources.push({ ...d, rows: [] });
+  const boss = sources.find(s => s.id === 'bossChest');
+  if (boss) boss.note += ' Recarga de ' + N.bau_do_boss.recarga_horas + ' h por episódio.';
+  const event = sources.find(s => s.id === 'event');
+  const eventTypes = N.eventos?.tipos || [];
+  const eventWeight = eventTypes.reduce((n, t) => n + (t.peso || 0), 0);
+  if (event && eventWeight > 0) {
+    const weight = eventTypes.find(t => t.id === 'bau_perdido')?.peso || 0;
+    event.note += ' O baú representa ' + (100 * weight / eventWeight).toFixed(1).replace(/\.0$/, '') +
+      '% dos sorteios de evento, antes da coleta.';
+  }
+  const used = [...heroes, ...(state.used || []).filter(h => !heroes.includes(h))];
+  const hidden = state.hidden || {};
+  const sanguineOptions = catalog.filter(i => i.grade === 'sanguine').map(i => {
+    const hero = used.find(h => !Array.isArray(i.vocacoes) || i.vocacoes.includes(h));
+    return hero ? { id: i.id, free: !hidden[hero + '|' + i.espaco] } : null;
+  }).filter(Boolean);
+  const free = sanguineOptions.filter(i => i.free);
+  const hiddenPool = free.length ? free : sanguineOptions;
+  const hiddenShare = hiddenPool.length ? hiddenPool.filter(i => i.id === itemId).length / hiddenPool.length : 0;
+  const unique = N.unicos?.itens?.find(i => i.item === itemId);
+  const special = [];
+  if (item.grade === 'sanguine') special.push({ id: 'sanguine', name: 'Sanguine', rows: [],
+    note: 'Sorteio oculto ao concluir uma fase não fácil. Considera classes usadas e espaços sem Sanguine.' });
+  if (unique) special.push({ id: 'unique', name: 'Único do boss', rows: [],
+    note: state.uniqueDropped ? 'Este único já foi obtido nesta conta.' :
+      'Chance por boss final do mapa indicado, com proteção contra azar. Cada único cai uma vez.' });
+  const transform = item.grade === 'grand_sanguine'
+    ? catalog.find(i => i.vira === itemId) : null;
+  const chancePity = (base, start, limit, misses) => {
+    if (!(limit > start) || !Number.isFinite(misses)) return base;
+    if (misses >= limit - 1) return 1;
+    if (misses <= start) return base;
+    return base + (1 - base) * (misses - start) / (limit - 1 - start);
+  };
+  for (let region = 1; region <= N.hunts.length; region++) {
+    // The motor chooses a uniform hero and slot, then a deterministic catalog
+    // entry for that hero, slot, grade and region.
+    const match = new Map();
+    for (const grade of grades) {
+      let hits = 0;
+      for (const hero of heroes) for (let slot = 0; slot < slots.length; slot++) {
+        const selected = motor.escolheItemDoCatalogo(N, config, {
+          espaco: slot, dono: hero, raridade: grade.nome, regiao: region
+        });
+        if (selected?.id === itemId) hits++;
+      }
+      const fixed = forced && motor.escolheItemDoCatalogo(N, config, {
+        espaco: forced.slot, dono: forced.hero, raridade: grade.nome, regiao: region
+      });
+      match.set(grade.nome, [hits / (heroes.length * slots.length), fixed?.id === itemId ? 1 : 0]);
+    }
+    const row = (probability, extra = {}) => ({ region, first: (region - 1) * per + 1,
+      last: region * per, unlocked: (region - 1) * per + 1 <= maximum, probability, ...extra });
+    for (const source of sources) {
+      const weights = motor.chancesDeGrade(N, source.column, luck, null, region);
+      const total = weights.reduce((n, [, w]) => n + Math.max(0, w || 0), 0);
+      if (!total) continue;
+      const outcomes = weights.filter(([, w]) => w > 0).map(([g, w]) => ({
+        rank: rank(g.nome), p: w / total, hit: match.get(g.nome) || [0, 0]
+      }));
+      const roll = outcomes.reduce((n, o) => n + o.p * o.hit[0], 0);
+      // Track the first lowest-grade roll and target count to reproduce the
+      // boss chest's minimum-grade replacement. Improvement can alter it later.
+      const minRank = rank(source.minimum);
+      const container = count => {
+        if (minRank < 0) {
+          const first = forced && ['bag', 'bossChest'].includes(source.id)
+            ? outcomes.reduce((n, o) => n + o.p * o.hit[1], 0) : roll;
+          return 1 - (1 - first) * Math.pow(1 - roll, count - 1);
+        }
+        let states = [{ worst: Infinity, worstHit: false, firstWorst: false, hits: 0, p: 1 }];
+        for (let index = 0; index < count; index++) {
+          const fixed = index === 0 && forced && source.id === 'bossChest';
+          const next = new Map();
+          for (const s of states) for (const o of outcomes) for (const hit of [false, true]) {
+            const p = s.p * o.p * (hit ? o.hit[fixed ? 1 : 0] : 1 - o.hit[fixed ? 1 : 0]);
+            if (!p) continue;
+            const lower = o.rank < s.worst;
+            const v = { worst: lower ? o.rank : s.worst, worstHit: lower ? hit : s.worstHit,
+              firstWorst: lower ? index === 0 : s.firstWorst, hits: Math.min(2, s.hits + Number(hit)), p };
+            const key = JSON.stringify([v.worst, v.worstHit, v.firstWorst, v.hits]);
+            if (next.has(key)) next.get(key).p += p; else next.set(key, v);
+          }
+          states = [...next.values()];
+        }
+        return states.reduce((sum, s) => {
+          if (s.worst >= minRank) return sum + s.p * Number(s.hits > 0);
+          if (s.hits > Number(s.worstHit)) return sum + s.p;
+          const replacement = match.get(source.minimum)?.[forced && s.firstWorst ? 1 : 0] || 0;
+          return sum + s.p * replacement;
+        }, 0);
+      };
+      const probability = countDistribution(source.min, source.max, source.extra).reduce(
+        (sum, [count, weight]) => sum + weight * container(count), 0);
+      source.rows.push(row(probability, { perRoll: roll, phase: source.lastStage ? region * per : null }));
+    }
+    for (const source of special) {
+      let probability = 0;
+      if (source.id === 'sanguine' && region >= N.sanguine.regiao_minima)
+        probability = hiddenShare * chancePity(N.sanguine.chance_base, N.sanguine.sobe_depois_de,
+          N.sanguine.garantido_em, state.sanguineMisses || 0);
+      if (source.id === 'unique' && region === unique.regiao_do_boss && !state.uniqueDropped)
+        probability = chancePity(N.unicos.chance, N.unicos.sobe_depois_de,
+          N.unicos.garantido_em, state.uniqueMisses || 0);
+      source.rows.push(row(probability, { phase: source.id === 'unique' ? region * per : null }));
+    }
+  }
+  return [...sources.map(({ id, name, note, rows }) => ({ id, name, note, rows })), ...special,
+    ...(transform ? [{ id: 'transform', name: 'Transformação Grand Sanguine', rows: [],
+      note: 'Transforme ' + transform.nome + ' no tier ' + N.tiers.grand_sanguine.tier_pedido +
+        ' usando ' + N.tiers.grand_sanguine.pecas + ' peça(s) do último boss. Não cai diretamente.' }] : [])];
+}
+
 export function itemGrade(item) {
   const value = item?.raridade ?? item?.grade;
   const grade = value?.nome ?? value;
@@ -57,7 +210,8 @@ export function gradeCatalog(game) {
   });
 }
 
-export function lootBridge(nickname, request, calculate, gradeOf = itemGrade, catalogOf = gradeCatalog) {
+export function lootBridge(nickname, request, calculate, gradeOf = itemGrade, catalogOf = gradeCatalog,
+  calculateSources = calculateLootSources) {
   if (location.origin !== 'https://rubini.live' || !/^\/jogos\/?$/.test(location.pathname))
     return { ok: false, reason: 'Origem inválida.' };
   const session = window.SITE?.estadoDaSessao?.();
@@ -95,11 +249,21 @@ export function lootBridge(nickname, request, calculate, gradeOf = itemGrade, ca
               if (url.origin === location.origin && /^\/assets\/rubinot-cliente\/equipamentos\/[a-z0-9_-]+\.png$/i.test(url.pathname)) {
                 const response = await win.fetch(url.href);
                 if (response.ok) {
-                  const bytes = new Uint8Array(await response.arrayBuffer());
-                  if (bytes.length <= 262144) {
-                    let binary = '';
-                    for (const byte of bytes) binary += String.fromCharCode(byte);
-                    image = 'data:image/png;base64,' + btoa(binary);
+                  const sprite = art[item.peca];
+                  if (sprite.n > 1 && sprite.w > 0 && sprite.h > 0) {
+                    const bitmap = await win.createImageBitmap(await response.blob());
+                    const canvas = win.document.createElement('canvas');
+                    canvas.width = sprite.w; canvas.height = sprite.h;
+                    canvas.getContext('2d').drawImage(bitmap, 0, 0, sprite.w, sprite.h, 0, 0, sprite.w, sprite.h);
+                    bitmap.close();
+                    image = canvas.toDataURL('image/png');
+                  } else {
+                    const bytes = new Uint8Array(await response.arrayBuffer());
+                    if (bytes.length <= 262144) {
+                      let binary = '';
+                      for (const byte of bytes) binary += String.fromCharCode(byte);
+                      image = 'data:image/png;base64,' + btoa(binary);
+                    }
                   }
                 }
               }
@@ -118,10 +282,42 @@ export function lootBridge(nickname, request, calculate, gradeOf = itemGrade, ca
       return { ok: false, reason: 'Formação indisponível.' };
     const item = items.find(i => i.id === request.itemId);
     if (!item) return { ok: false, reason: 'Item não encontrado.' };
-    return { ok: true, item: { id: item.id, name: item.nome },
+    const N = game.N, raw = game.e;
+    const used = Object.keys(raw.herois || {}).filter(h => raw.herois[h].usada);
+    const hiddenGrades = new Set(N.equipamento.raridades.filter(g => g.escondida).map(g => g.nome));
+    const hidden = {};
+    for (const hero of used) (raw.herois[hero].equip || []).forEach((piece, slot) => {
+      if (piece && hiddenGrades.has(piece.raridade)) hidden[hero + '|' + N.equipamento.espacos[slot]?.nome] = true;
+    });
+    let forced = null;
+    const weapon = N.equipamento.espacos.findIndex(s => s.nome === 'arma');
+    if (N.bag.arma_para_quem_nao_tem && weapon >= 0) {
+      let unarmed = heroes.filter(h => !raw.herois[h].equip[weapon]);
+      const weapons = [...(raw.bolsa || []), ...(raw.bags || []).flatMap(b => b.itens || [])].filter(i => i.espaco === weapon);
+      for (const owned of [true, false]) unarmed = unarmed.filter(hero => {
+        const index = weapons.findIndex(i => owned ? i.dono === hero :
+          i.dono === hero || items.find(base => base.id === i.base)?.vocacoes?.includes(hero));
+        if (index < 0) return true;
+        weapons.splice(index, 1); return false;
+      });
+      if (unarmed.length) forced = { hero: unarmed[0], slot: weapon };
+    }
+    const uniqueMisses = raw.unicos?.sem_cair?.[item.id] || 0;
+    const context = { used, hidden, forced, sanguineMisses: raw.sanguine?.sem_cair || 0,
+      uniqueMisses, uniqueDropped: !!raw.unicos?.caidos?.[item.id] };
+    const luck = game.v.chances?.sorte ?? 0, maximum = raw.fase?.maxima ?? 0;
+    const sources = calculateSources(motor, N, game.config, heroes, luck, item.id, maximum, context);
+    const compatible = Array.isArray(item.vocacoes) ? Array.from(item.vocacoes) : [];
+    let alternative = null;
+    if (compatible.length && !compatible.some(h => heroes.includes(h))) {
+      const hero = compatible.find(h => used.includes(h)) || compatible[0];
+      const party = Array.from(heroes); party[party.length - 1] = hero;
+      alternative = { heroes: party, sources: calculateSources(motor, N, game.config, party, luck,
+        item.id, maximum, { ...context, forced: null }) };
+    }
+    return { ok: true, item: { id: item.id, name: item.nome }, compatible, sources, alternative,
       heroes: Array.from(heroes), luck: game.v.chances?.sorte ?? 0,
-      rows: calculate(motor, game.N, game.config, heroes, game.v.chances?.sorte ?? 0,
-        item.id, game.e?.fase?.maxima ?? 0) };
+      rows: sources.find(s => s.id === 'bag')?.rows.map(r => ({ ...r, probability: r.perRoll })) || [] };
   }
   const query = String(request?.query || '').trim().toLowerCase();
   if (query.length < 2) return { ok: true, items: [] };
@@ -133,4 +329,4 @@ export function lootBridge(nickname, request, calculate, gradeOf = itemGrade, ca
 
 export const lootExpression = (nickname, request) => '(' + lootBridge.toString() + ')(' +
   JSON.stringify(nickname) + ',' + JSON.stringify(request) + ',(' + calculateLootOdds.toString() + '),(' +
-  itemGrade.toString() + '),(' + gradeCatalog.toString() + '))';
+  itemGrade.toString() + '),(' + gradeCatalog.toString() + '),(' + calculateLootSources.toString() + '))';

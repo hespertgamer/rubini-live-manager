@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { profileKey } from './chrome.js';
-import { DEFAULT_BAG_THRESHOLD, validBagThreshold, validInventoryRules } from './bags.js';
+import { DEFAULT_BAG_THRESHOLD, DEFAULT_BAG_FILL_PERCENT, validBagThreshold, validBagFillPercent, validInventoryRules } from './bags.js';
 import { validTierSelections } from './tier.js';
 import { addEventCredit } from './events.js';
 import { offlineBoard, validPriorities } from './legacy.js';
@@ -88,7 +88,8 @@ export class AccountStore {
   async create(name) {
     const displayName = String(name ?? '').trim();
     if (!displayName || displayName.length > 80) throw new Error('Informe um nome de até 80 caracteres.');
-    const account = { id: randomUUID(), displayName, furyEnabled: true, bagThreshold: DEFAULT_BAG_THRESHOLD, createdAt: new Date().toISOString() };
+    const account = { id: randomUUID(), displayName, furyEnabled: true, bagThreshold: DEFAULT_BAG_THRESHOLD,
+      bagFillPercent: DEFAULT_BAG_FILL_PERCENT, createdAt: new Date().toISOString() };
     this.accounts.push(account);
     await this.save();
     return account;
@@ -102,7 +103,7 @@ export class AccountStore {
       throw new Error('Modo Fury inválido.');
     if ('tierSelections' in changes && !validTierSelections(changes.tierSelections))
       throw new Error('Seleção de espaços inválida.');
-    if ('huntMode' in changes && !['off', 'exp', 'gold', 'bag', 'bestiary', 'upgrade'].includes(changes.huntMode))
+    if ('huntMode' in changes && !['off', 'exp', 'gold', 'bag', 'bestiary', 'upgrade', 'chests'].includes(changes.huntMode))
       throw new Error('Modo de hunt inválido.');
     const previousUpgrade = account.upgrade, previousHunt = account.huntMode;
     const upgrade = 'upgrade' in changes || changes.huntMode === 'upgrade'
@@ -113,7 +114,10 @@ export class AccountStore {
       throw new Error('Listas de inventário inválidas. Cada item só pode aparecer uma vez por ação.');
     if ('bagThreshold' in changes && !validBagThreshold(changes.bagThreshold))
       throw new Error('Informe um número inteiro entre 1 e 9999 para as bags.');
+    if ('bagFillPercent' in changes && !validBagFillPercent(changes.bagFillPercent))
+      throw new Error('Informe um percentual inteiro entre 1 e 100.');
     if ('bagThreshold' in changes) account.bagThreshold = changes.bagThreshold;
+    if ('bagFillPercent' in changes) account.bagFillPercent = changes.bagFillPercent;
     if ('displayName' in changes) {
       const name = String(changes.displayName ?? '').trim();
       if (!name || name.length > 80) throw new Error('Informe um nome de até 80 caracteres.');

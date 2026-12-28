@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import vm from 'node:vm';
-import { calculateLootOdds, lootExpression } from '../src/loot.js';
+import { calculateLootOdds, calculateLootSources, lootExpression } from '../src/loot.js';
 
 test('ordena regiões pela chance conjunta de raridade, herói e espaço', () => {
   const numbers = { hunts: [{}, {}], fases: { por_regiao: 10 }, equipamento: { espacos: [{}, {}] } };
@@ -70,4 +70,44 @@ test('explora grades e partes com imagens locais do jogo e rejeita filtros invá
   assert.equal(result.items[1].image, null);
   assert.equal(fetched.length, 1);
   assert.equal(call({ catalog: true, grade: 'inventado', slot: 'capacete' }).ok, false);
+});
+
+test('separa bags, baús e eventos e considera a grade mínima do baú do boss', () => {
+  const N = {
+    hunts: [{}], fases: { por_regiao: 10 },
+    equipamento: { espacos: [{}], raridades: [{ nome: 'comum' }, { nome: 'epico' }] },
+    bag: { itens_min: 1, itens_max: 1 },
+    bau_do_boss: { ligado: true, itens_min: 2, itens_max: 2, grade_minima: 'epico', recarga_horas: 4 },
+    bau: { itens: 1 }, eventos: { tipos: [{ id: 'bau_perdido', itens: 1, peso: 1 }] }
+  };
+  const config = { itens: { itens: [{ id: 'epic', grade: 'epico' }] } };
+  const motor = {
+    chancesDeGrade: () => [[{ nome: 'comum' }, 0.9], [{ nome: 'epico' }, 0.1]],
+    escolheItemDoCatalogo: (_n, _c, p) => p.raridade === 'epico' ? { id: 'epic' } : null
+  };
+  const sources = calculateLootSources(motor, N, config, ['Knight'], 0, 'epic', 10);
+  const chance = id => sources.find(s => s.id === id).rows[0].probability;
+  assert.ok(Math.abs(chance('bag') - 0.1) < 1e-10);
+  assert.equal(chance('bossChest'), 1);
+  assert.ok(Math.abs(chance('event') - 0.1) < 1e-10);
+  assert.equal(sources.find(s => s.id === 'bossChest').rows[0].phase, 10);
+});
+
+test('modela Sanguine por fase e Grand Sanguine como transformação', () => {
+  const N = {
+    hunts: [{}, {}], fases: { por_regiao: 10 },
+    equipamento: { espacos: [{}], raridades: [{ nome: 'sanguine' }, { nome: 'grand_sanguine' }] },
+    bag: { itens_min: 1, itens_max: 1 }, sanguine: {
+      regiao_minima: 2, chance_base: 0.1, sobe_depois_de: 2, garantido_em: 10
+    }, tiers: { grand_sanguine: { tier_pedido: 10, pecas: 1 } }
+  };
+  const config = { itens: { itens: [
+    { id: 's', nome: 'S', grade: 'sanguine', espaco: 'anel', vocacoes: ['Knight'], vira: 'g' },
+    { id: 'g', nome: 'G', grade: 'grand_sanguine' }
+  ] } };
+  const motor = { chancesDeGrade: () => [[{ nome: 'sanguine' }, 1]], escolheItemDoCatalogo: () => null };
+  const sources = calculateLootSources(motor, N, config, ['Knight'], 0, 's', 20);
+  assert.deepEqual(sources.find(s => s.id === 'sanguine').rows.map(r => r.probability), [0, 0.1]);
+  assert.ok(calculateLootSources(motor, N, config, ['Knight'], 0, 'g', 20)
+    .find(s => s.id === 'transform').note.includes('Transforme S'));
 });

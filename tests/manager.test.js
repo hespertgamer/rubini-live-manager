@@ -43,6 +43,7 @@ test('cadastro persiste contas e preferências', async () => {
     const account = await store.create('Teste');
     await store.update(account.id, { furyEnabled: false, displayName: 'Renomeada' });
     await store.update(account.id, { bagThreshold: 35 });
+    await store.update(account.id, { bagFillPercent: 75 });
     await store.update(account.id, { inventoryMode: 'sell' });
     const priorities = [['dano', 'xp'], [], ['sorte'], ['slot']];
     await store.saveLegacyPriorities(account.id, priorities);
@@ -82,10 +83,14 @@ test('cadastro persiste contas e preferências', async () => {
     assert.equal(store.get(account.id).bagsEnabled, true);
     await assert.rejects(store.update(account.id, { inventoryMode: 'both' }));
     await assert.rejects(store.update(account.id, { bagThreshold: 0 }));
+    await assert.rejects(store.update(account.id, { bagFillPercent: 0 }));
+    await assert.rejects(store.update(account.id, { bagFillPercent: 101 }));
+    await assert.rejects(store.update(account.id, { bagFillPercent: 50.5 }));
     const restored = await new AccountStore(directory).load();
     assert.equal(restored.get(account.id).displayName, 'Renomeada');
     assert.equal(restored.get(account.id).furyEnabled, false);
     assert.equal(restored.get(account.id).bagThreshold, 35);
+    assert.equal(restored.get(account.id).bagFillPercent, 75);
     assert.equal(restored.get(account.id).inventoryMode, 'sell');
     assert.deepEqual(restored.get(account.id).legacyPriorities, priorities);
     await restored.saveLegacyPriorities(account.id, [[], [], [], []]);
@@ -399,7 +404,7 @@ test('importa sessões por perfil e nickname sem duplicar ou recriar removidas',
 });
 
 test('bags aguardam o limite e desmancham sem equipar recomendações', () => {
-  const inventory = { ok: true, busy: false, count: 19, recommended: 0, eligible: 4 };
+  const inventory = { ok: true, busy: false, count: 19, recommended: 0, eligible: 4, items: 4, capacity: 10 };
   assert.equal(nextBagStep({ phase: 'idle' }, inventory).action, 'wait');
   inventory.count = 20;
   assert.equal(nextBagStep({ phase: 'idle' }, inventory).action, 'open');
@@ -407,6 +412,7 @@ test('bags aguardam o limite e desmancham sem equipar recomendações', () => {
   inventory.count = 35;
   assert.equal(nextBagStep({ phase: 'idle' }, inventory, 35).action, 'open');
   inventory.recommended = 2;
+  inventory.items = 5;
   assert.equal(nextBagStep({ phase: 'dispose' }, inventory).action, 'dismantle');
   assert.equal(nextBagStep({ phase: 'dispose' }, inventory, 20, 'sell').action, 'sell');
   inventory.eligible = 0; inventory.count = 3;
@@ -436,8 +442,9 @@ test('inventário preserva itens bloqueados e únicos e inclui recomendados', as
 });
 
 test('hunt por melhoria abre a fila cheia e processa o lote sem equipar', () => {
-  const inventory = { ok: true, count: 10, full: true, eligible: 1 };
+  const inventory = { ok: true, count: 10, full: true, eligible: 1, items: 4, capacity: 10 };
   assert.equal(nextBagStep({ phase: 'idle' }, inventory, 20, 'sell', true).action, 'open');
+  inventory.items = 5;
   assert.equal(nextBagStep({ phase: 'dispose' }, inventory, 20, 'sell', true).action, 'sell');
   assert.equal(nextBagStep({ phase: 'dispose' }, inventory, 20, 'dismantle', true).action, 'dismantle');
 });
@@ -497,9 +504,18 @@ test('processa o lote ao atingir metade da capacidade', () => {
   assert.equal(nextBagStep(cycle, inventory).action, 'wait');
 });
 
+test('respeita o percentual configurado antes de vender ou desmanchar', () => {
+  const inventory = { ok: true, count: 0, items: 59, capacity: 100, eligible: 4 };
+  for (const phase of ['idle', 'dispose']) for (const mode of ['sell', 'dismantle']) {
+    assert.notEqual(nextBagStep({ phase }, inventory, 20, mode, false, 60).action, mode);
+    assert.equal(nextBagStep({ phase }, { ...inventory, items: 60 }, 20, mode, false, 60).action, mode);
+    assert.equal(nextBagStep({ phase }, { ...inventory, items: 50 }, 20, mode, false, 0).action, mode);
+  }
+});
+
 test('venda e desmanche são mutuamente exclusivos no planejamento', () => {
   const cycle = { phase: 'dispose' };
-  const inventory = { ok: true, count: 0, eligible: 5, recommended: 0 };
+  const inventory = { ok: true, count: 0, eligible: 5, recommended: 0, items: 5, capacity: 10 };
   assert.equal(nextBagStep(cycle, inventory, 20, 'sell').action, 'sell');
   assert.equal(nextBagStep(cycle, inventory, 20, 'dismantle').action, 'dismantle');
   assert.equal(nextBagStep(cycle, inventory, 20, 'off').action, 'wait');

@@ -82,20 +82,29 @@ export function clearHistoryBridge(action, nickname, acknowledgement = null) {
   if (!game?.N?.fases || !Array.isArray(ri.ouvintesDeEvento)) return null;
   const key = '__rubiniClearHistory';
   let observer = globalThis[key];
-  if (!observer || observer.game !== game || observer.version !== 3) {
+  if (!observer || observer.game !== game || observer.version !== 4) {
     const previous = observer?.game === game ? observer : null;
     if (observer) {
       clearTimeout(observer.timer);
       const i = observer.listeners.indexOf(observer.listener);
       if (i >= 0) observer.listeners.splice(i, 1);
     }
-    observer = { version: 3, game, listeners: ri.ouvintesDeEvento,
+    observer = { version: 4, game, listeners: ri.ouvintesDeEvento,
       entries: previous?.entries || [], seq: previous?.seq || 0,
+      pendingBags: previous?.pendingBags || new Map(),
+      lastPeek: previous?.lastPeek || 0,
       phase: game.e?.fase?.atual ?? null, started: null,
       session: previous?.session || Date.now() + '-' + Math.random() };
     observer.listener = (event, remote, current) => {
       if (remote || current !== game || !event) return;
       const now = Date.now();
+      const itemNames = items => (Array.isArray(items) ? items : []).map(item =>
+        item?.nome || game.config?.itens?.itens?.find(base => base.id === item?.base)?.nome || item?.base)
+        .filter(name => typeof name === 'string' && name.length);
+      const append = entry => {
+        observer.entries.push(entry);
+        if (observer.entries.length > 5000) observer.entries.shift();
+      };
       if (event.tipo === 'fase_trocou' && Number.isSafeInteger(event.fase)) {
         observer.phase = event.fase; observer.started = now; return;
       }
@@ -105,10 +114,33 @@ export function clearHistoryBridge(action, nickname, acknowledgement = null) {
         const count = game.e?.bags_sem_melhora;
         if (!bag.melhora && !(Number.isSafeInteger(limit) && limit > 0 && count > limit)) return;
         const seq = ++observer.seq;
-        observer.entries.push({ id: observer.session + ':' + seq, seq, at: new Date(now).toISOString(),
+        const queued = game.e?.bags?.find(b => b.id === bag.id);
+        const names = itemNames(queued?.itens);
+        const entry = { id: observer.session + ':' + seq, seq, at: new Date(now).toISOString(),
           type: 'action', action: 'bags_drop', status: bag.melhora ? 'melhoria confirmada' : 'sem melhoria garantida',
-          details: { phase: bag.fase, perEpisode: game.N.fases.por_regiao, bagId: bag.id, count } });
-        if (observer.entries.length > 5000) observer.entries.shift();
+          details: { phase: bag.fase, perEpisode: game.N.fases.por_regiao, bagId: bag.id, count,
+            ...(names.length ? { items: names } : {}) } };
+        append(entry);
+        if (bag.melhora && !names.length && event.destino !== 'vendida' && bag.id != null) {
+          observer.pendingBags.set(bag.id, entry);
+          if (observer.pendingBags.size > 500) observer.pendingBags.delete(observer.pendingBags.keys().next().value);
+        }
+        return;
+      }
+      if (event.tipo === 'bag_aberta') {
+        const pending = observer.pendingBags.get(event.bag?.id);
+        if (!pending) return;
+        const names = itemNames(event.itens || event.bag?.itens);
+        if (!names.length) return;
+        observer.pendingBags.delete(event.bag.id);
+        if (observer.entries.includes(pending) && pending.seq > observer.lastPeek) pending.details.items = names;
+        else {
+          const seq = ++observer.seq;
+          append({ id: observer.session + ':' + seq, seq, at: new Date(now).toISOString(),
+            type: 'action', action: 'bags_reveal', status: 'itens revelados',
+            details: { phase: pending.details.phase, perEpisode: pending.details.perEpisode,
+              bagId: event.bag.id, items: names } });
+        }
         return;
       }
       if (event.tipo !== 'fase_vencida' || !Number.isSafeInteger(event.fase)) return;
@@ -136,6 +168,7 @@ export function clearHistoryBridge(action, nickname, acknowledgement = null) {
     observer.entries = observer.entries.filter(e => e.seq > acknowledgement.seq);
     return { ok: true };
   }
+  observer.lastPeek = observer.seq;
   return { session: observer.session, entries: observer.entries.slice() };
 }
 

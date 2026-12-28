@@ -229,6 +229,9 @@ dialog::backdrop { background: #0009; }
 .loot-card { display: grid; justify-items: center; align-content: start; gap: 6px; padding: 10px 6px;
   background: #222630; color: #f2f1ed; border: 1px solid var(--border); border-radius: 8px; font-size: 12px; }
 .loot-card:hover { background: #303541; border-color: #ffad77; }
+.loot-card.selected, .loot-card[aria-pressed=true] {
+  border-color: #ff873b; background: #38291f; box-shadow: inset 0 0 0 1px #ff873b;
+}
 .loot-card img { width: 48px; height: 48px; object-fit: contain; image-rendering: pixelated; }
 .legacy-panel, .legacy-output, .legacy-priorities { display: grid; gap: 12px; min-width: 0; }
 .legacy-panel { font-size: 13px; }

@@ -333,6 +333,7 @@ export class FuryMonitor {
   }
   async runBags(id, page, account, state) {
     const mode = inventoryMode(account);
+    const fillPercent = account.bagFillPercent;
     if (mode === 'off') {
       state.bags = { status: 'Automação de bags desativada.' };
       return;
@@ -360,7 +361,8 @@ export class FuryMonitor {
         }
         delete cycle.retryOpen;
       }
-      const step = nextBagStep(cycle, inventory, account.bagThreshold ?? DEFAULT_BAG_THRESHOLD, mode, !!upgrade);
+      const step = nextBagStep(cycle, inventory, account.bagThreshold ?? DEFAULT_BAG_THRESHOLD, mode, !!upgrade,
+        fillPercent);
       state.bags = { status: step.status, count: inventory.count ?? null };
       if (step.action === 'advance') {
         cycle.phase = step.phase;
@@ -369,6 +371,7 @@ export class FuryMonitor {
       if (step.action === 'wait') return;
       const current = this.store.get(id);
       if (inventoryMode(current) !== mode || current.inventoryRules?.[mode] !== rules ||
+          current.bagFillPercent !== fillPercent ||
           (huntMode(current) === 'upgrade' ? current.upgrade : null) !== upgrade) return;
       attemptedAction = step.action;
       const result = await evaluatePage(page, bagExpression(step.action, [], rules, upgrade), { awaitPromise: true, timeout: 32000 });

@@ -13,6 +13,7 @@ class Element {
   }
   replaceChildren(...nodes) { this.children = [...nodes]; }
   setAttribute(key, value) { this.attributes[key] = value; }
+  removeAttribute(key) { delete this.attributes[key]; }
   get lastElementChild() { return this.children.at(-1); }
   get childElementCount() { return this.children.length; }
   querySelector(tag) {
@@ -58,7 +59,13 @@ test('interface alterna contas e seções sem reconstruir controles a cada atual
           accounts[1].legacyPriorities = structuredClone(body.priorities);
           return { ok: true };
         }
-        if (route === 'accounts/b/loot') return body.grades ? { grades: gradeCatalog() } : { items: [boots] };
+        if (route === 'accounts/b/loot') {
+          if (body.catalog) return body.grade
+            ? { items: [{ id: 'shield', name: 'Soulbastion' }, { id: 'other', name: 'Outro' }] }
+            : { grades: gradeCatalog(), slots: [{ id: 'escudo', name: 'Escudo' }] };
+          if (body.itemId) return { item: { id: body.itemId, name: 'Soulbastion' }, heroes: [], sources: [] };
+          return body.grades ? { grades: gradeCatalog() } : { items: [boots] };
+        }
         if (route === 'accounts/b/update') {
           if (failUpdate) throw new Error('Erro de gravação');
           Object.assign(accounts[1], structuredClone(body));
@@ -100,7 +107,7 @@ test('interface alterna contas e seções sem reconstruir controles a cada atual
     /Episódio 2 · Fase 5/);
   nodes.get('#accounts').children[0].children[1].children[1].onclick();
   const hunt = nodes.get('#accounts').children[0].children[3].children[0];
-  assert.deepEqual(hunt.children[1].children.map(choice => choice.textContent), ['Por EXP', 'Por Gold', 'Por Bag', 'Por Bestiário', 'Por Melhoria']);
+  assert.deepEqual(hunt.children[1].children.map(choice => choice.textContent), ['Por EXP', 'Por Gold', 'Por Bag', 'Por Bestiário', 'Por Melhoria', 'Baús X-10']);
   hunt.children[1].children[1].onclick();
   assert.equal(hunt.lastElementChild.lastElementChild.textContent, 'Ativar Por Gold');
   hunt.children[1].children[2].onclick();
@@ -272,4 +279,20 @@ test('interface alterna contas e seções sem reconstruir controles a cada atual
   const build = skills.children[1].lastElementChild.lastElementChild;
   assert.deepEqual(build.children.map(option => option.textContent), ['Boss – Dano', 'Boss – Defesa', 'Hunt – Dano', 'Hunt – Defesa']);
   assert.equal(build.value, 'boss-damage');
+  const loot = vm.runInContext('lootPanel(currentAccount)', context);
+  await new Promise(setImmediate);
+  const explorer = loot.children.find(node => node.className === 'loot-explorer');
+  explorer.children.find(node => node.className === 'inventory-grade-buttons').children[0].onclick();
+  explorer.children.find(node => node.className === 'loot-filters').children[0].onclick();
+  await new Promise(setImmediate);
+  let cards = explorer.children.find(node => node.className === 'loot-grid').children;
+  cards[0].onclick();
+  await new Promise(setImmediate);
+  cards = explorer.children.find(node => node.className === 'loot-grid').children;
+  assert.equal(cards[0].attributes['aria-pressed'], 'true');
+  assert.equal(cards[1].attributes['aria-pressed'], 'false');
+  cards[1].onclick();
+  cards = explorer.children.find(node => node.className === 'loot-grid').children;
+  assert.equal(cards[0].attributes['aria-pressed'], 'false');
+  assert.equal(cards[1].attributes['aria-pressed'], 'true');
 });

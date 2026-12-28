@@ -2,9 +2,13 @@ import { gradeCatalog, itemGrade } from './loot.js';
 import { itemName } from './upgrade-hunt.js';
 
 export const DEFAULT_BAG_THRESHOLD = 20;
+export const DEFAULT_BAG_FILL_PERCENT = 50;
 export const MAX_BAG_THRESHOLD = 9999;
 export function validBagThreshold(value) {
   return Number.isSafeInteger(value) && value >= 1 && value <= MAX_BAG_THRESHOLD;
+}
+export function validBagFillPercent(value) {
+  return Number.isSafeInteger(value) && value >= 1 && value <= 100;
 }
 
 export function validInventoryRules(rules) {
@@ -295,9 +299,11 @@ export const bagExpression = (operation, _tierSelections = [], rules = null, upg
 
 // One operation per cycle. Failures require re-enabling the feature to avoid
 // repeating a mutation whose delivery may be uncertain.
-export function nextBagStep(cycle, inventory, threshold = DEFAULT_BAG_THRESHOLD, mode = 'dismantle', upgrade = false) {
+export function nextBagStep(cycle, inventory, threshold = DEFAULT_BAG_THRESHOLD, mode = 'dismantle', upgrade = false,
+  fillPercent = DEFAULT_BAG_FILL_PERCENT) {
   if (!['sell', 'dismantle'].includes(mode)) return { action: 'wait', status: 'Inventário automático desativado.' };
   if (!validBagThreshold(threshold)) threshold = DEFAULT_BAG_THRESHOLD;
+  if (!validBagFillPercent(fillPercent)) fillPercent = DEFAULT_BAG_FILL_PERCENT;
   if (!inventory.ok) return { action: 'wait', status: inventory.reason };
   if (inventory.pendingDismantle)
     return { action: 'wait', status: 'Desmanche pendente · revise a confirmação no jogo.' };
@@ -311,19 +317,22 @@ export function nextBagStep(cycle, inventory, threshold = DEFAULT_BAG_THRESHOLD,
   const dispose = mode === 'sell'
     ? { action: 'sell', status: 'Vendendo itens elegíveis da bolsa.' }
     : { action: 'dismantle', status: 'Desmontando itens elegíveis da bolsa.' };
+  const reachedFill = Number.isSafeInteger(inventory.capacity) && inventory.capacity > 0 &&
+    inventory.items * 100 >= inventory.capacity * fillPercent;
   if (cycle.phase === 'idle') {
-    const halfFull = Number.isSafeInteger(inventory.capacity) && inventory.capacity > 0 &&
-      inventory.items * 2 >= inventory.capacity;
-    if (halfFull && inventory.eligible) return dispose;
+    if (reachedFill && inventory.eligible) return dispose;
     if (inventory.count < threshold && !(upgrade && inventory.full && inventory.count > 0))
-      return { action: 'wait', status: 'Aguardando ' + threshold + ' bags (' + inventory.count + '/' + threshold + ').' };
+      return { action: 'wait', status: 'Aguardando ' + threshold + ' bags (' + inventory.count + '/' + threshold +
+        '). Venda/desmanche a partir de ' + fillPercent + '% da bolsa.' };
     return { action: 'open', status: 'Abrindo bags.' };
   }
   if (cycle.phase === 'dispose') {
-    if (inventory.eligible) return dispose;
+    if (reachedFill && inventory.eligible) return dispose;
     if (inventory.summaryOpen) return { action: 'keep', status: 'Guardando itens protegidos.' };
     if (inventory.count) return { action: 'open', status: 'Abrindo bags restantes.' };
-    return { action: 'advance', phase: 'idle', status: 'Lote concluído. Itens protegidos foram preservados.' };
+    return { action: 'advance', phase: 'idle', status: inventory.eligible
+      ? 'Itens elegíveis aguardam ' + fillPercent + '% de preenchimento da bolsa.'
+      : 'Lote concluído. Itens protegidos foram preservados.' };
   }
   return { action: 'wait', status: 'Aguardando.' };
 }

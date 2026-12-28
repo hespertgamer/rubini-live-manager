@@ -3,6 +3,7 @@ import { BestiaryMonitor } from './bestiary-monitor.js';
 import { bestiaryExpression } from './bestiary-bridge.js';
 import { evaluatePage } from './chrome.js';
 import { HUNT_INTERVAL_MS } from './hunt-rates.js';
+import { chestHuntExpression } from './chest-hunt.js';
 
 export { HUNT_INTERVAL_MS };
 
@@ -23,6 +24,39 @@ export class HuntMonitor {
       if (state.hunt?.mode !== mode) delete state.hunt;
       if ((mode === 'bestiary' && page) || (mode !== 'bestiary' && this.bestiary.work.has(id))) {
         await this.bestiary.tick(id, page, account, state);
+      }
+      if (mode === 'chests' && page) {
+        const nickname = account.gameNickname || state.identity?.nickname;
+        if (!nickname) return;
+        const previous = state.hunt?.nickname === nickname ? state.hunt : null;
+        if (previous?.nextAt > this.now()) return;
+        const read = await this.evaluate(page, chestHuntExpression('read', { nickname }),
+          { awaitPromise: true, timeout: 15000 });
+        if (!read?.ok) {
+          state.hunt = { mode, nickname, status: read?.reason || 'Aguardando combate.' };
+          return;
+        }
+        const origin = previous?.origin ?? read.current;
+        const target = read.chests.find(c => c.phase === previous?.target) || read.chests[0];
+        const destination = target?.phase ?? origin;
+        if (read.current !== destination || (target && read.auto)) {
+          const moved = await this.evaluate(page, chestHuntExpression('move', {
+            nickname, from: read.current, phase: destination, restore: !target
+          }), { awaitPromise: true, timeout: 15000 });
+          if (!moved?.ok) {
+            state.hunt = { mode, nickname, origin, target: target?.phase,
+              status: moved?.reason || 'Aguardando atualização da fase.' };
+            return;
+          }
+          if (read.current !== destination)
+            await this.onAction(id, 'hunt_chests', 'ok', { phase: destination, perEpisode: read.perEpisode });
+        }
+        state.hunt = { mode, nickname, origin, target: target?.phase ?? null, chests: read.chests,
+          nextAt: target ? 0 : this.now() + 15000,
+          status: !read.enabled ? 'Baús de boss desativados no jogo.' : target
+            ? 'Baú do episódio ' + target.episode + ' · ' + target.charges + ' carga(s) disponível(is).'
+            : 'Todos os baús prontos foram feitos. Aguardando recarga.' };
+        return;
       }
       if (!['exp', 'gold', 'bag'].includes(mode) || !page) return;
       const nickname = account.gameNickname || state.identity?.nickname;
