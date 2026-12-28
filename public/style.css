@@ -184,8 +184,7 @@ dialog::backdrop { background: #0009; }
 #inventory-dialog > .inventory-copied { color: var(--green); }
 #inventory-dialog > .row [aria-pressed=true] { border-color: var(--accent); color: #ffad77; background: #3b3029; }
 .inventory-content { display: grid; gap: 14px; margin: 14px 0; }
-.inventory-tier, .inventory-item { display: flex; gap: 9px; align-items: center; }
-.inventory-tier { cursor: pointer; }
+.inventory-item { display: flex; gap: 9px; align-items: center; }
 .inventory-grades h3 { font-size: 14px; margin-bottom: 8px; }
 .inventory-grade-buttons { display: flex; flex-wrap: wrap; gap: 6px; }
 .inventory-grade-buttons button { color: var(--grade-color); padding: 7px 9px; }

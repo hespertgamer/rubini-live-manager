@@ -264,15 +264,14 @@ export class FuryMonitor {
       return;
     }
     let cycle = this.bagCycles.get(id);
-    if (!cycle) { cycle = { phase: 'idle', equips: 0, halted: false }; this.bagCycles.set(id, cycle); }
+    if (!cycle) { cycle = { phase: 'idle', halted: false }; this.bagCycles.set(id, cycle); }
     let attemptedAction = null;
     try {
       if (cycle.phase === 'animation' && cycle.animationDeadline < Date.now())
         throw new Error('A animação demorou além do esperado. Revise a abertura.');
-      const tierSelections = account.tierEnabled ? account.tierSelections || [] : [];
       const rules = account.inventoryRules?.[mode];
       const upgrade = huntMode(account) === 'upgrade' ? account.upgrade : null;
-      const inventory = await evaluatePage(page, bagExpression('inspect', tierSelections, rules, upgrade), { awaitPromise: true });
+      const inventory = await evaluatePage(page, bagExpression('inspect', [], rules, upgrade), { awaitPromise: true });
       if (cycle.halted) {
         state.bags = { status: cycle.error, halted: true }; return;
       }
@@ -280,34 +279,22 @@ export class FuryMonitor {
       state.bags = { status: step.status, count: inventory.count ?? null };
       if (step.action === 'advance') {
         cycle.phase = step.phase;
-        if (cycle.phase === 'idle' || cycle.phase === 'equip') { cycle.equips = 0; cycle.equipmentVerified = false; }
         return;
       }
       if (step.action === 'wait') return;
-      if (step.action === 'equip' && ++cycle.equips > 3)
-        throw new Error('Recomendações persistem. Revise a bolsa antes de reativar.');
       const current = this.store.get(id);
       if (inventoryMode(current) !== mode || current.inventoryRules?.[mode] !== rules ||
           (huntMode(current) === 'upgrade' ? current.upgrade : null) !== upgrade) return;
-      if (['dismantle', 'sell'].includes(step.action) && !upgrade && !cycle.equipmentVerified)
-        throw new Error('Equipamento ainda não verificado. Desmanche bloqueado.');
       attemptedAction = step.action;
-      const result = await evaluatePage(page, bagExpression(step.action, tierSelections, rules, upgrade), { awaitPromise: true, timeout: 32000 });
+      const result = await evaluatePage(page, bagExpression(step.action, [], rules, upgrade), { awaitPromise: true, timeout: 32000 });
       if (result?.tierPending) return;
       if (!result?.ok) throw new Error(result?.reason || 'Operação recusada.');
       await this.logAction(id, 'bags_' + step.action, result.skipped ? 'sem alteração' : 'ok');
       if (step.action === 'open') {
-        cycle.phase = 'animation'; cycle.equips = 0; cycle.equipmentVerified = false;
+        cycle.phase = 'animation';
         cycle.animationDeadline = Date.now() + 45000;
       }
-      if (step.action === 'keep') {
-        cycle.phase = 'idle';
-        cycle.equipmentVerified = false;
-      }
-      if (step.action === 'equip') {
-        if (!result.equipmentVerified) throw new Error('Equipamento não confirmado. Desmanche bloqueado.');
-        cycle.equipmentVerified = true;
-      }
+      if (step.action === 'keep') cycle.phase = 'dispose';
     } catch (error) {
       if (attemptedAction) await this.logAction(id, 'bags_' + attemptedAction, 'falhou ou incerto');
       cycle.halted = true;

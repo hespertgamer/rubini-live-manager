@@ -38,21 +38,11 @@ A reconexão exige o navegador com DevTools disponível e o manager aberto. Se o
 
 Em **Automações**, escolha **Vender** ou **Desmanchar** em **Ação do inventário**. A opção começa desativada e pede confirmação ao ativar.
 
-Em **Regras do inventário**, escolha a ação e procure os itens pelo nome ou ID no catálogo da conta conectada. **Não vender** e **Não desmanchar** protegem todas as cópias do item naquela ação. **Pode vender também** e **Pode desmanchar também** liberam cópias de peças equipadas para a ação escolhida. Adicionar um item à lista oposta move o item entre as listas da mesma ação.
+Em **Regras do inventário**, escolha a ação e procure os itens pelo nome ou ID. **Não vender** e **Não desmanchar** protegem todas as cópias do item naquela ação. A grade selecionada protege também as superiores. A lista é salva automaticamente e pode ser copiada para a outra ação.
 
-Em **Não vender** ou **Não desmanchar**, escolha uma grade para proteger essa grade e todas as superiores. **Legendary** inclui **Sanguine** e **Grand Sanguine**. Clique na grade selecionada para desmarcá-la. Para incluir um item específico em qualquer lista, digite o nome ou ID e clique em **Adicionar**. A proteção tem prioridade sobre a liberação.
+A limpeza inclui itens recomendados e cópias de peças equipadas, inclusive as usadas no Auto tier. Para reservar uma cópia, trave-a no jogo ou inclua o modelo na lista de proteção. O jogo preserva itens únicos. Na hunt por melhoria, o manager também preserva os dois itens configurados.
 
-Use **Copiar listas para Desmanchar** ou **Copiar listas para Vender** para substituir as duas listas da outra ação. A janela abre a aba de destino para conferência e mantém a opção de tier 10 dessa aba. O manager salva automaticamente cada inclusão, remoção, cópia ou alteração da opção de tier 10.
-
-Ao configurar uma lista ou marcar a opção de tier 10, o manager guarda as demais cópias de peças equipadas. Com a opção de tier 10 marcada, a liberação automática vale quando todos os personagens que usam a peça já estão no tier 10. O Auto tier mantém as reservas para peças que ainda precisam subir de tier. Ao esvaziar as duas listas e desmarcar a opção de tier 10, a ação volta aos critérios padrão.
-
-Para espaços selecionados no Auto tier, atingir o tier 10 libera as cópias para venda e desmanche mesmo com a opção de tier 10 desmarcada. As listas de proteção e as reservas de outros espaços continuam sendo respeitadas.
-
-Configure o campo **Abrir ao acumular** em cada conta. O valor inicial é 20 bags. Ao atingir o limite, o manager solicita a abertura de todas as disponíveis, confirma os equipamentos recomendados quando houver e aplica a ação escolhida aos itens elegíveis restantes em lotes. Se a bolsa limitar a abertura, o ciclo continua com as bags restantes após liberar espaço. Itens bloqueados, únicos, ocultos ou ainda sinalizados como melhores são preservados.
-
-Quando não há bags disponíveis, o manager também verifica a ocupação do inventário. Ao atingir 50% da capacidade, verifica os equipamentos recomendados e depois vende ou desmancha os itens elegíveis. A verificação aguarda a capacidade informada pelo jogo.
-
-Em **Ação do inventário**, escolha Desativada, Desmontar ou Vender. A venda utiliza os mesmos limites e a verificação de equipamentos. Apenas uma ação pode estar ativa por conta.
+Configure **Abrir ao acumular** por conta. O valor inicial é 20 bags. Ao atingir o limite, o manager abre as bags disponíveis e processa os itens elegíveis em lotes. Também inicia a limpeza quando a bolsa alcança 50% da capacidade, mesmo com bags na fila.
 
 ## Bestiário automático
 
@@ -86,7 +76,7 @@ Em **Configurar auto tier por personagem**, selecione o personagem e marque os e
 
 Fury e Auto tier compartilham uma leitura do jogo a cada 50 ms. Quando o jogo libera a evolução, a forja é acionada na própria página. Se houver uma operação de inventário em andamento, a forja aguarda sua conclusão.
 
-Cada tentativa pode consumir moedas e pó mesmo em caso de falha. Após uma falha confirmada, o Auto tier tenta de novo enquanto houver cópias compatíveis até chegar ao tier 10. Se faltar saldo, aguarda moedas e pó suficientes e retoma automaticamente. **Liberar novas tentativas** permite reavaliar cópias bloqueadas após uma resposta incerta. As cópias compatíveis com os espaços selecionados são preservadas da venda e do desmanche enquanto o auto tier estiver ativo.
+Cada tentativa pode consumir moedas e pó mesmo em caso de falha. Após uma falha confirmada, o Auto tier tenta de novo enquanto houver cópias compatíveis até chegar ao tier 10. Se faltar saldo, aguarda moedas e pó suficientes e retoma automaticamente. **Liberar novas tentativas** permite reavaliar cópias bloqueadas após uma resposta incerta. Para reservar cópias para o Auto tier, inclua o modelo na lista de proteção da ação de inventário.
 
 ## Busca de loot
 

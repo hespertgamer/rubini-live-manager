@@ -229,13 +229,13 @@ function openInventoryRules(account, mode) {
     const target = active === 'sell' ? 'dismantle' : 'sell';
     const rule = draft[active] || { allow: [], deny: [], tier10: false };
     feedback.textContent = copied
-      ? 'Listas copiadas para ' + modes[active] + '.'
-      : 'A cópia substitui as duas listas de ' + modes[target] + ' e mantém a opção de tier 10.';
+      ? 'Lista copiada para ' + modes[active] + '.'
+      : 'A cópia substitui a lista de proteção de ' + modes[target] + '.';
     feedback.className = copied ? 'inventory-copied' : '';
-    copy.textContent = 'Copiar listas para ' + modes[target];
+    copy.textContent = 'Copiar lista para ' + modes[target];
     copy.onclick = () => {
       draft[target] = {
-        allow: structuredClone(rule.allow),
+        allow: [],
         deny: structuredClone(rule.deny),
         tier10: draft[target]?.tier10 ?? false
       };
@@ -243,33 +243,25 @@ function openInventoryRules(account, mode) {
       render(true);
       return persist();
     };
-    const labels = { allow: 'Pode ' + verb + ' também', deny: 'Não ' + verb };
+    const label = 'Não ' + verb;
     const columns = el('div', null, 'inventory-lists');
     const gradePanel = el('div', null, 'inventory-grades');
     const gradeButtons = el('div', null, 'inventory-grade-buttons');
-    const gradeTitle = el('h3', labels.deny + ' · Grade escolhida ou superior');
+    const gradeTitle = el('h3', label + ' · Grade escolhida ou superior');
     gradeButtons.setAttribute('role', 'group');
     gradeButtons.setAttribute('aria-label', gradeTitle.textContent);
     gradePanel.append(gradeTitle, gradeButtons);
-    const itemLists = {};
-    const tierLabel = el('label', null, 'inventory-tier');
-    const tier = el('input');
-    tier.type = 'checkbox';
-    tier.checked = rule.tier10;
-    tier.onchange = () => { rule.tier10 = tier.checked; update(); return persist(); };
-    tierLabel.append(tier, document.createTextNode(modes[active] + ' também cópias de peças equipadas no tier 10'));
+    const rows = el('div');
     const help = el('p');
     function update() {
-      copy.disabled = !rule.allow.length && !rule.deny.length;
+      copy.disabled = !rule.deny.length;
       feedback.hidden = copy.disabled;
-      const enabled = rule.tier10 || rule.allow.length || rule.deny.length;
+      const enabled = rule.deny.length;
       if (enabled) draft[active] = rule;
       else delete draft[active];
-      help.textContent = enabled
-        ? 'A proteção por item ou grade tem prioridade. O Auto tier mantém suas reservas.'
-        : 'Sem regras, a automação usa os critérios padrão. Adicione um item ou marque a opção de tier 10 para guardar as demais cópias de peças equipadas.';
+      help.textContent = 'A limpeza inclui recomendações e cópias de peças equipadas, inclusive as de Auto tier. A lista de proteção e as travas do jogo preservam os itens.';
       for (const [index, key] of Object.keys(modes).entries()) {
-        const count = (draft[key]?.allow.length || 0) + (draft[key]?.deny.length || 0);
+        const count = draft[key]?.deny.length || 0;
         const tab = actions.children[index];
         tab.textContent = modes[key] + (count ? ' (' + count + ')' : '');
         tab.setAttribute('aria-pressed', String(active === key));
@@ -304,33 +296,29 @@ function openInventoryRules(account, mode) {
       }
     }
     function drawLists() {
-      for (const list of ['allow', 'deny']) {
-        const rows = itemLists[list];
-        rows.replaceChildren();
-        for (const item of rule[list]) {
-          if (item.grade && list === 'deny') continue;
-          const name = item.grade ? 'Grade · ' + (gradeInfo(item.grade)?.name || item.grade) : item.name;
-          const row = el('div', null, 'inventory-item');
-          const remove = el('button', 'Remover', 'secondary');
-          remove.setAttribute('aria-label', 'Remover ' + name + ' de ' + labels[list]);
-          remove.onclick = () => {
-            rule[list] = rule[list].filter(entry => entry !== item);
-            update();
-            drawLists();
-            return persist();
-          };
-          row.append(el('span', name), remove);
-          rows.append(row);
-        }
+      rows.replaceChildren();
+      for (const item of rule.deny) {
+        if (item.grade) continue;
+        const name = item.name;
+        const row = el('div', null, 'inventory-item');
+        const remove = el('button', 'Remover', 'secondary');
+        remove.setAttribute('aria-label', 'Remover ' + name + ' de ' + label);
+        remove.onclick = () => {
+          rule.deny = rule.deny.filter(entry => entry !== item);
+          update();
+          drawLists();
+          return persist();
+        };
+        row.append(el('span', name), remove);
+        rows.append(row);
       }
     }
-    function itemField(list) {
-      const other = list === 'allow' ? 'deny' : 'allow';
+    function itemField() {
       const form = el('form', null, 'inventory-search');
       const input = el('input');
       input.type = 'search';
       input.placeholder = 'Nome ou ID do item';
-      input.setAttribute('aria-label', labels[list] + ' · Nome ou ID do item');
+      input.setAttribute('aria-label', label + ' · Nome ou ID do item');
       const add = el('button', 'Adicionar');
       add.type = 'submit';
       add.disabled = true;
@@ -368,12 +356,12 @@ function openInventoryRules(account, mode) {
         }
       }
       function addItem({ id, name }) {
-        if (rule[list].some(entry => entry.id === id)) {
+        if (rule.deny.some(entry => entry.id === id)) {
           results.replaceChildren(el('p', 'Este item já está na lista.'));
           return;
         }
-        rule[other] = rule[other].filter(entry => entry.id !== id);
-        rule[list].push({ id, name });
+        rule.allow = rule.allow.filter(entry => entry.id !== id);
+        rule.deny.push({ id, name });
         update();
         drawLists();
         input.value = '';
@@ -396,16 +384,13 @@ function openInventoryRules(account, mode) {
       };
       return form;
     }
-    for (const list of ['allow', 'deny']) {
-      const section = el('section');
-      itemLists[list] = el('div');
-      section.append(el('h3', labels[list]), itemLists[list], itemField(list));
-      columns.append(section);
-    }
+    const section = el('section');
+    section.append(el('h3', label), rows, itemField());
+    columns.append(section);
     update();
     drawLists();
     drawGrades();
-    content.replaceChildren(help, tierLabel, gradePanel, columns);
+    content.replaceChildren(help, gradePanel, columns);
     refreshGrades = () => { drawGrades(); drawLists(); };
   }
   let refreshGrades;
@@ -432,8 +417,8 @@ function bagSetting(account) {
   select.onchange = () => run(async () => {
     const selected = select.value;
     if (selected !== 'off' && !await ask(selected === 'sell'
-      ? 'Ativar venda automática dos itens elegíveis após equipar recomendações?'
-      : 'Ativar desmanche automático dos itens elegíveis após equipar recomendações?')) {
+      ? 'Ativar venda automática dos itens fora da lista de proteção e sem trava?'
+      : 'Ativar desmanche automático dos itens fora da lista de proteção e sem trava?')) {
       select.value = mode; return;
     }
     try { await api('accounts/' + account.id + '/update', { inventoryMode: selected }); }
@@ -441,7 +426,7 @@ function bagSetting(account) {
   });
   modeLabel.append(select);
   box.append(modeLabel, live(el('p'), a => mode === 'off' ? 'Venda e desmanche desativados.'
-    : a.bags?.status || 'Equipa recomendações antes de processar os itens elegíveis.'));
+    : a.bags?.status || 'Processa os itens fora da lista de proteção e sem trava.'));
   const label = el('label', null, 'threshold-label'), input = el('input');
   input.type = 'number'; input.min = '1'; input.max = '9999'; input.step = '1';
   input.value = account.bagThreshold ?? 20;

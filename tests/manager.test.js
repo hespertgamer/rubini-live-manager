@@ -374,7 +374,7 @@ test('importa sessões por perfil e nickname sem duplicar ou recriar removidas',
   } finally { await rm(directory, { recursive: true, force: true }); }
 });
 
-test('bags aguardam 20 e priorizam equipar antes do desmanche', () => {
+test('bags aguardam o limite e desmancham sem equipar recomendações', () => {
   const inventory = { ok: true, busy: false, count: 19, recommended: 0, eligible: 4 };
   assert.equal(nextBagStep({ phase: 'idle' }, inventory).action, 'wait');
   inventory.count = 20;
@@ -383,22 +383,17 @@ test('bags aguardam 20 e priorizam equipar antes do desmanche', () => {
   inventory.count = 35;
   assert.equal(nextBagStep({ phase: 'idle' }, inventory, 35).action, 'open');
   inventory.recommended = 2;
-  assert.equal(nextBagStep({ phase: 'equip' }, inventory).action, 'equip');
-  assert.equal(nextBagStep({ phase: 'dismantle' }, inventory).phase, 'equip');
-  inventory.recommended = 0;
-  assert.equal(nextBagStep({ phase: 'equip' }, inventory).action, 'equip');
-  assert.equal(nextBagStep({ phase: 'equip', equipmentVerified: true }, inventory).phase, 'dismantle');
-  assert.equal(nextBagStep({ phase: 'dismantle' }, inventory).phase, 'equip');
-  assert.equal(nextBagStep({ phase: 'dismantle', equipmentVerified: true }, inventory).action, 'dismantle');
+  assert.equal(nextBagStep({ phase: 'dispose' }, inventory).action, 'dismantle');
+  assert.equal(nextBagStep({ phase: 'dispose' }, inventory, 20, 'sell').action, 'sell');
   inventory.eligible = 0; inventory.count = 3;
-  assert.equal(nextBagStep({ phase: 'dismantle', equipmentVerified: true }, inventory).action, 'open');
+  assert.equal(nextBagStep({ phase: 'dispose' }, inventory).action, 'open');
   inventory.count = 0;
-  assert.equal(nextBagStep({ phase: 'dismantle', equipmentVerified: true }, inventory).phase, 'idle');
+  assert.equal(nextBagStep({ phase: 'dispose' }, inventory).phase, 'idle');
   inventory.busy = true;
-  assert.equal(nextBagStep({ phase: 'dismantle' }, inventory).action, 'wait');
+  assert.equal(nextBagStep({ phase: 'dispose' }, inventory).action, 'wait');
 });
 
-test('inventário preserva itens bloqueados, únicos e recomendados', async () => {
+test('inventário preserva itens bloqueados e únicos e inclui recomendados', async () => {
   const game = { v: { bags: { fila: Array(20).fill({}) }, bolsa: [
     { id: 1 }, { id: 2, travado: true }, { id: 3, unico: true },
     { id: 4, melhor_que_o_vestido: true, melhor_para_o_dono: false }, { id: 5, escondida: true }
@@ -411,17 +406,14 @@ test('inventário preserva itens bloqueados, únicos e recomendados', async () =
     href: 'https://rubini.live/jogos/' }, document: { querySelectorAll: () => [frame] } };
   const result = JSON.parse(JSON.stringify(await vm.runInNewContext(bagExpression('inspect'), context)));
   assert.equal(result.count, 20);
-  assert.equal(result.eligible, 1);
-  assert.equal(result.recommended, 1);
-  assert.equal((await vm.runInNewContext(bagExpression('dismantle'), context)).ok, false);
+  assert.equal(result.eligible, 3);
 });
 
-test('hunt por melhoria guarda os itens após abrir as bags e libera a fila cheia', () => {
-  const inventory = { ok: true, count: 10, full: true, recommended: 2, eligible: 1 };
+test('hunt por melhoria abre a fila cheia e processa o lote sem equipar', () => {
+  const inventory = { ok: true, count: 10, full: true, eligible: 1 };
   assert.equal(nextBagStep({ phase: 'idle' }, inventory, 20, 'sell', true).action, 'open');
-  assert.equal(nextBagStep({ phase: 'equip' }, inventory, 20, 'sell', true).action, 'keep');
-  assert.equal(nextBagStep({ phase: 'dismantle' }, inventory, 20, 'dismantle', true).action, 'keep');
-  assert.equal(nextBagStep({ phase: 'equip' }, inventory, 20, 'sell').action, 'equip');
+  assert.equal(nextBagStep({ phase: 'dispose' }, inventory, 20, 'sell', true).action, 'sell');
+  assert.equal(nextBagStep({ phase: 'dispose' }, inventory, 20, 'dismantle', true).action, 'dismantle');
 });
 
 test('desmancha itens elegíveis na metade da bolsa durante a hunt por melhoria, mesmo com bags na fila', async () => {
@@ -447,30 +439,30 @@ test('desmancha itens elegíveis na metade da bolsa durante a hunt por melhoria,
     document: { querySelectorAll: () => [frame] } };
   const run = action => vm.runInNewContext(bagExpression(action, [], null, upgrade), context);
   const inventory = await run('inspect');
-  assert.equal(inventory.eligible, 1);
+  assert.equal(inventory.eligible, 2);
   const step = nextBagStep({ phase: 'idle' }, inventory, 20, 'dismantle', true);
   assert.equal(step.action, 'dismantle');
   assert.equal((await run(step.action)).ok, true);
-  assert.deepEqual(selected, [4]);
+  assert.deepEqual(selected, [3, 4]);
   assert.equal(nextBagStep({ phase: 'idle' }, { ...inventory, items: 3 }, 20, 'dismantle', true).action, 'wait');
 });
 
-test('animação é pulada antes de verificar equipamentos', () => {
+test('animação é pulada antes de processar o lote', () => {
   const cycle = { phase: 'animation' };
   assert.equal(nextBagStep(cycle, { ok: true, canSkip: true, busy: true }).action, 'skip');
   assert.equal(nextBagStep(cycle, { ok: true, opening: true }).action, 'wait');
-  assert.equal(nextBagStep(cycle, { ok: true, opening: false, busy: false }).phase, 'equip');
+  assert.equal(nextBagStep(cycle, { ok: true, opening: false, busy: false }).phase, 'dispose');
 });
 
-test('sem bags, verifica equipamentos ao atingir metade da capacidade', () => {
+test('processa o lote ao atingir metade da capacidade', () => {
   const cycle = { phase: 'idle' };
   const inventory = { ok: true, count: 0, items: 43, capacity: 88, eligible: 20, recommended: 0 };
   assert.equal(nextBagStep(cycle, inventory).action, 'wait');
   inventory.items = 44;
-  assert.equal(nextBagStep(cycle, inventory).phase, 'equip');
+  assert.equal(nextBagStep(cycle, inventory).action, 'dismantle');
   inventory.recommended = 2;
-  assert.equal(nextBagStep(cycle, inventory).phase, 'equip');
-  assert.equal(nextBagStep({ phase: 'dismantle', equipmentVerified: true }, inventory).phase, 'equip');
+  assert.equal(nextBagStep(cycle, inventory).action, 'dismantle');
+  assert.equal(nextBagStep({ phase: 'dispose' }, inventory).action, 'dismantle');
   inventory.capacity = null;
   assert.equal(nextBagStep(cycle, inventory).action, 'wait');
   inventory.capacity = 88; inventory.eligible = 0; inventory.recommended = 0;
@@ -478,14 +470,14 @@ test('sem bags, verifica equipamentos ao atingir metade da capacidade', () => {
 });
 
 test('venda e desmanche são mutuamente exclusivos no planejamento', () => {
-  const cycle = { phase: 'dismantle', equipmentVerified: true };
+  const cycle = { phase: 'dispose' };
   const inventory = { ok: true, count: 0, eligible: 5, recommended: 0 };
   assert.equal(nextBagStep(cycle, inventory, 20, 'sell').action, 'sell');
   assert.equal(nextBagStep(cycle, inventory, 20, 'dismantle').action, 'dismantle');
   assert.equal(nextBagStep(cycle, inventory, 20, 'off').action, 'wait');
 });
 
-test('pula a animação e guarda quando não há recomendação', async () => {
+test('pula a animação e guarda o resumo de itens protegidos', async () => {
   const clicks = [];
   const game = { v: { bags: { fila: [] }, bolsa: [] }, e: {} };
   const doc = { querySelector: key => {
@@ -499,12 +491,12 @@ test('pula a animação e guarda quando não há recomendação', async () => {
   const context = { URL, setTimeout, clearTimeout, location: { origin: 'https://rubini.live', pathname: '/jogos/',
     href: 'https://rubini.live/jogos/' }, document: { querySelectorAll: () => [frame] } };
   assert.equal((await vm.runInNewContext(bagExpression('skip'), context)).ok, true);
-  assert.equal((await vm.runInNewContext(bagExpression('equip'), context)).equipmentVerified, true);
+  assert.equal((await vm.runInNewContext(bagExpression('keep'), context)).ok, true);
   assert.deepEqual(clicks, ['skip', 'keep']);
 });
 
-test('confirma somente as operações de equipamento e desmanche iniciadas', async () => {
-  const items = [{ id: 1, marca: 'a' }];
+test('confirma o desmanche de recomendados sem equipá-los', async () => {
+  const items = [{ id: 1, marca: 'a', melhor_que_o_vestido: true }];
   const game = { v: { bags: { fila: Array(23).fill({}) }, bolsa: items }, e: {} };
   const listeners = [];
   let dialog = null, recommended = 1, clicks = [];
@@ -536,9 +528,9 @@ test('confirma somente as operações de equipamento e desmanche iniciadas', asy
       previaDaSelecao: () => ({ ok: true, ids: [1] }) } } };
   const context = { URL, setTimeout, clearTimeout, location: { origin: 'https://rubini.live', pathname: '/jogos/',
     href: 'https://rubini.live/jogos/' }, document: { querySelectorAll: () => [frame] } };
-  for (const action of ['open', 'equip', 'dismantle'])
+  for (const action of ['open', 'dismantle'])
     assert.equal((await vm.runInNewContext(bagExpression(action), context)).ok, true);
-  assert.deepEqual(clicks, ['abrir-todas', 'v10-vestir', '[data-k="troca-sim"]', '[data-k="certeza-sim"]']);
+  assert.deepEqual(clicks, ['abrir-todas', '[data-k="certeza-sim"]']);
   assert.equal(listeners.length, 0);
 });
 
@@ -570,7 +562,7 @@ test('reconhece desmanche simples pendente e ignora confirmação de venda', asy
 });
 
 test('venda usa a prévia e o comando de venda e confirma somente o título correspondente', async () => {
-  const game = { v: { bags: { fila: [] }, bolsa: [{ id: 1, marca: 'a' }] }, e: {} };
+  const game = { v: { bags: { fila: [] }, bolsa: [{ id: 1, marca: 'a', melhor_para_o_dono: true }] }, e: {} };
   const listeners = [];
   let dialog = false, selling, previewMode;
   const button = { click() {

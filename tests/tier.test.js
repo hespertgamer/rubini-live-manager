@@ -158,28 +158,17 @@ test('forja usa apenas espaço selecionado e cópia não marcada', async () => {
   assert.equal(f.commands[0].gasta, 21);
 });
 
-test('inventário reserva cópias de tier antes de vender ou desmontar', async () => {
-  const f = fixture();
-  const result = await vm.runInNewContext(bagExpression('inspect', [{ hero: 'Knight', slot: 0 }]), f.context);
-  assert.equal(result.eligible, 0);
-});
-
-test('libera cópias para venda e desmanche ao atingir tier 10 no Auto tier', async () => {
+test('a lista de proteção vale mesmo para uma cópia de peça equipada no Auto tier', async () => {
   const { context, game, item } = fixture();
   const helmet = { id: 'helmet', name: 'Capacete' };
   game.config = { itens: { itens: [{ id: helmet.id, nome: helmet.name }] } };
   item.nome = helmet.name;
-  game.v.bolsa = [{ id: 21, nome: helmet.name }];
+  game.v.bolsa = [{ id: 21, nome: helmet.name, melhor_que_o_vestido: true }];
   const selections = [{ hero: 'Knight', slot: 0 }];
   const rules = { allow: [], deny: [], tier10: false };
   const inspect = rule => vm.runInNewContext(bagExpression('inspect', selections, rule), context);
-  assert.equal((await inspect(rules)).eligible, 0);
-  item.tier = 10;
   assert.equal((await inspect(rules)).eligible, 1);
   assert.equal((await inspect({ ...rules, deny: [helmet] })).eligible, 0);
-  game.v.herois.Mage = { equip: [{ item: { id: 11, nome: helmet.name, tier: 9 } }] };
-  game.e.herois.Mage = { equip: [{ id: 11 }] };
-  assert.equal((await inspect(rules)).eligible, 0);
 });
 
 test('venda e desmanche aplicam suas listas à inspeção e ao lote de cópias', async () => {
@@ -205,30 +194,30 @@ test('venda e desmanche aplicam suas listas à inspeção e ao lote de cópias',
   const dismantle = { allow: [], deny: [helmet], tier10: true };
   const run = (action, rules, selections = []) =>
     vm.runInNewContext(bagExpression(action, selections, rules), context);
-  assert.equal((await run('inspect', sell)).eligible, 1);
+  assert.equal((await run('inspect', sell)).eligible, 2);
   assert.equal((await run('sell', sell)).ok, true);
   item.tier = 10;
   assert.equal((await run('dismantle', dismantle)).ok, true);
-  assert.deepEqual(batches, [[20], [22]]);
+  assert.deepEqual(batches, [[20, 24], [22]]);
 
   game.config.itens.itens[0].grade = 'Legendary';
   game.config.itens.itens[1].grade = 'legendary';
   const grade = { grade: 'legendary' };
   const sellGrade = { allow: [grade], deny: [boots], tier10: false };
-  assert.equal((await run('inspect', sellGrade)).eligible, 1);
+  assert.equal((await run('inspect', sellGrade)).eligible, 2);
   assert.equal((await run('sell', sellGrade)).ok, true);
-  assert.deepEqual(batches.at(-1), [20]);
+  assert.deepEqual(batches.at(-1), [20, 24]);
   const protectGrade = { allow: [helmet], deny: [grade], tier10: true };
   assert.equal((await run('inspect', protectGrade)).eligible, 0);
   assert.equal((await run('dismantle', protectGrade)).skipped, true);
 
   const tierRule = { ...sell, allow: [], tier10: true };
   const selections = [{ hero: 'Knight', slot: 0 }];
-  assert.equal((await run('inspect', tierRule, selections)).eligible, 1);
+  assert.equal((await run('inspect', tierRule, selections)).eligible, 2);
   game.v.herois.Mage = { equip: [{ item: { id: 11, nome: helmet.name, tier: 9 } }] };
   game.e.herois.Mage = { equip: [{ id: 11 }] };
-  assert.equal((await run('inspect', tierRule, selections)).eligible, 0);
-  assert.equal((await run('inspect', sell, [{ hero: 'Mage', slot: 0 }])).eligible, 0);
+  assert.equal((await run('inspect', tierRule, selections)).eligible, 2);
+  assert.equal((await run('inspect', sell, [{ hero: 'Mage', slot: 0 }])).eligible, 2);
   motor.previaDaSelecao = () => ({ ok: true, ids: [21] });
   assert.equal((await run('sell', sell)).ok, false);
   assert.equal(batches.length, 3);
