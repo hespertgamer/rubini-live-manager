@@ -665,10 +665,10 @@ function upgradeSetting(account) {
   submit.type = 'submit';
   form.append(items, el('p', 'Digite dois nomes diferentes e trave os dois itens no jogo. ' +
     'Escolha peças da mesma família, como duas armas, dois elmos ou duas armaduras, que o mesmo personagem possa equipar. ' +
-    'Quando aparecer “A próxima bag traz um item melhor”, o manager vai à fase de destino com o equipamento mais forte disponível no espaço. ' +
-    'O item a melhorar entra quando o campeão ou o boss final chega a 5% de vida ou menos. ' +
+    'Quando aparecer “A próxima bag traz um item melhor”, o manager equipa o item a melhorar e vai à fase de destino. ' +
+    'A hunt usa apenas os dois itens informados e mantém o item a melhorar equipado até receber a melhoria. ' +
     'Após a melhoria, volta à fase de farm. O avanço automático é desligado. ' +
-    'Se o inventário automático estiver ativo, ele abre as bags e guarda os itens durante o ciclo.'), submit);
+    'Com o inventário automático ativo, a limpeza dos itens elegíveis ocorre quando a bolsa atinge metade da capacidade.'), submit);
   form.onsubmit = async event => {
     event.preventDefault();
     submit.disabled = true;

@@ -1,7 +1,8 @@
 import { furyFrame } from './fury-action.js';
 
 export function itemName(value) {
-  return typeof value === 'string' ? value.trim().replace(/\s+/g, ' ') : '';
+  const name = typeof value === 'string' ? value.trim().replace(/\s+/g, ' ') : '';
+  return /^lion spanhelm$/i.test(name) ? 'Lion Spangenhelm' : name;
 }
 
 export function upgradeSettings(value) {
@@ -47,7 +48,7 @@ function resolvePair(game, cycle) {
   if (settings.food.toLowerCase() === settings.target.toLowerCase())
     return { error: 'Informe dois nomes diferentes de itens da mesma família.' };
   const items = lockedItems(v);
-  const find = name => items.filter(item => itemName(item.nome).toLowerCase() === name.toLowerCase());
+  const find = name => items.filter(item => itemName(item.nome).toLowerCase() === itemName(name).toLowerCase());
   const foods = find(settings.food), targets = find(settings.target);
   if (!foods.length && !targets.length)
     return { error: 'Trave os dois itens no jogo. ' + settings.food + ' e ' + settings.target + '.' };
@@ -74,39 +75,20 @@ function resolvePair(game, cycle) {
   if (equipped?.id !== v.herois?.[hero]?.equip?.[slot]?.item?.id)
     return { error: 'Aguardando atualização do equipamento.' };
   for (const item of [food, target]) {
-    const raw = equipped?.id === item.id ? equipped : e.bolsa.find(copy => copy?.id === item.id);
+    const copies = e.bolsa.filter(copy => copy?.id === item.id);
+    if (equipped?.id === item.id) copies.push(equipped);
+    const raw = copies[0];
     if (item.id == null || raw?.travado !== true || raw.dono !== item.dono || raw.espaco !== slot)
       return { error: 'Aguardando confirmação da trava de ' + item.nome + '.' };
+    const catalog = game.config?.itens?.itens;
+    const model = catalog?.find(entry => entry.id === raw.base);
+    if (copies.length !== 1 || (item.base != null && raw.base !== item.base) ||
+        (catalog && !model) || (model && itemName(model.nome).toLowerCase() !== itemName(item.nome).toLowerCase()) ||
+        (raw.nome != null && itemName(raw.nome).toLowerCase() !== itemName(item.nome).toLowerCase()))
+      return { error: 'Identificação divergente para ' + item.nome + '. Confira a peça travada no jogo.' };
   }
   cycle.pair = { foodId: food.id, targetId: target.id, hero };
   return { food, target, hero, slot, equipped: equipped?.id };
-}
-
-function strongestItem(game, pair) {
-  const { hero, slot, target } = pair;
-  const equipment = game.e.herois[hero].equip;
-  const current = game.v.herois[hero].equip[slot]?.item;
-  let best = current?.id === target.id ? null : current;
-  for (const item of game.v.bolsa) {
-    if (!item || item.id === target.id || item.espaco !== slot ||
-        (item.dono !== hero && !item.quem_pode_usar?.includes(hero))) continue;
-    // Equipping a unique item can displace another unique in a different slot.
-    if (item.unico && equipment.some((other, index) => index !== slot && other?.unico)) continue;
-    if (!best || item.forca > best.forca) best = item;
-  }
-  if (best?.id === pair.equipped) return best;
-  const raw = game.e.bolsa.find(item => item?.id === best?.id);
-  if (raw && raw.espaco === slot && raw.dono === best.dono) return best;
-  return null;
-}
-
-function finishingBoss(fight, phase) {
-  const wave = fight?.onda;
-  if (fight?.fase !== 'lutando' || (wave?.tipo !== 'campeao' && wave?.tipo !== 'boss') ||
-      (wave.fase != null && wave.fase !== phase) || !Array.isArray(wave.monstros)) return false;
-  const living = wave.monstros.filter(monster => monster?.tipo === wave.tipo && monster.vida > 0);
-  return living.length > 0 && living.every(monster => Number.isFinite(monster.vida_max) &&
-    monster.vida_max > 0 && monster.vida <= monster.vida_max * 0.05);
 }
 
 function stopUpgrade(watcher) {
@@ -201,9 +183,7 @@ function checkUpgrade(watcher, { game, frame, state, view }) {
   }
   const atFarm = phase.atual === farm.number && equipped === food.id;
   if (atFarm) cycle.returning = false;
-  const resuming = !cycle.returning && phase.atual === destination.number && equipped !== food.id;
-  // The combat gear can temporarily hide the green notice. Keep the destination
-  // until the drop even while the stronger item is equipped.
+  const resuming = !cycle.returning && phase.atual === destination.number && equipped === target.id;
   const nextBag = guarantee.faltam === 1 && guarantee.vale === true;
   if (cycle.phase == null && ((atFarm && nextBag) || (resuming && guarantee.faltam === 1)))
     cycle.phase = destination.number;
@@ -222,17 +202,15 @@ function checkUpgrade(watcher, { game, frame, state, view }) {
     cycle.phase = null;
     return report('O contador mudou durante a troca. Retomando o farm.');
   }
-  const finishing = phase.atual === cycle.phase && finishingBoss(state.luta, cycle.phase);
-  const desired = finishing ? target : strongestItem(game, pair);
-  if (!desired) return report('Aguardando confirmação do equipamento de combate.');
-  if (equipped !== desired.id) return equip(desired);
-  if (phase.atual !== cycle.phase)
-    return move(cycle.phase, 'Mudando para a fase ' + label + '.');
+  if (equipped !== target.id) return equip(target);
   if (!cycle.collecting) {
     cycle.oldBags = new Set((view.bags.fila || []).map(bag => bag.id));
     cycle.collecting = true;
   }
-  if (!finishing) return report(label + ' · ' + desired.nome + ' · Aguardando o boss chegar a 5% de vida.');
+  if (phase.atual !== cycle.phase)
+    return move(cycle.phase, 'Mudando para a fase ' + label + '.');
+  // The game calculates the guarantee for the current phase, including the
+  // interval between equipping the target and arriving at the destination.
   if (!guarantee.vale) {
     cycle.error = label + ' · Garantia indisponível com ' + target.nome + '. Confira os itens e reative a hunt.';
     return equip(food);
@@ -284,7 +262,7 @@ function watchUpgrade(upgrade, nickname) {
 }
 
 export const upgradeWatcherExpression = (upgrade, nickname) => {
-  const helpers = [furyFrame, itemName, phaseNumber, lockedItems, resolvePair, strongestItem, finishingBoss, stopUpgrade, startUpgrade,
+  const helpers = [furyFrame, itemName, phaseNumber, lockedItems, resolvePair, stopUpgrade, startUpgrade,
     upgradeCommand, checkUpgrade];
   return '(() => { ' + helpers.map(fn => fn.toString()).join('\n') +
     '; return (' + watchUpgrade.toString() + ')(' + JSON.stringify(upgrade) + ',' + JSON.stringify(nickname) + '); })()';

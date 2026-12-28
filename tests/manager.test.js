@@ -424,6 +424,37 @@ test('hunt por melhoria guarda os itens após abrir as bags e libera a fila chei
   assert.equal(nextBagStep({ phase: 'equip' }, inventory, 20, 'sell').action, 'equip');
 });
 
+test('desmancha itens elegíveis na metade da bolsa durante a hunt por melhoria, mesmo com bags na fila', async () => {
+  const upgrade = { food: 'Spangenhelm', target: 'lion spanhelm' };
+  const items = [{ id: 1, nome: 'Lion Spangenhelm' }, { id: 2, nome: 'Spangenhelm', travado: true },
+    { id: 3, nome: 'Terra Helmet' }, { id: 4, nome: 'Outro elmo' }];
+  const game = { v: { bags: { fila: [{}] }, bolsa: items, espaco: { casas: 8, usadas: 4 } }, e: {} };
+  const selected = [];
+  const ri = { jogo: game, ouvintesDeComando: [], item: {
+    recomenda() { assert.fail('Não deve equipar recomendações'); },
+    tiraOLote(_game, lot) {
+      selected.push(...lot.map(item => item.id));
+      for (const notify of [...ri.ouvintesDeComando]) notify({ tipo: 'desmanchar_lista' }, { ok: true }, game);
+    }
+  } };
+  const frame = { src: '/jogo/jogo.html', contentDocument: { querySelector: () => null },
+    contentWindow: { RI: ri, MotorRubiniIdle: {
+      trocasRecomendadas: () => ({ trocas: [{ entra: items[2] }] }),
+      previaDaSelecao: (_n, _config, _state, selection) => ({ ok: true, ids: selection.ids })
+    } } };
+  const context = { URL, setTimeout, clearTimeout, window: { __rubiniUpgrade: { upgrade }, __rubiniGame: {} },
+    location: { origin: 'https://rubini.live', pathname: '/jogos/', href: 'https://rubini.live/jogos/' },
+    document: { querySelectorAll: () => [frame] } };
+  const run = action => vm.runInNewContext(bagExpression(action, [], null, upgrade), context);
+  const inventory = await run('inspect');
+  assert.equal(inventory.eligible, 1);
+  const step = nextBagStep({ phase: 'idle' }, inventory, 20, 'dismantle', true);
+  assert.equal(step.action, 'dismantle');
+  assert.equal((await run(step.action)).ok, true);
+  assert.deepEqual(selected, [4]);
+  assert.equal(nextBagStep({ phase: 'idle' }, { ...inventory, items: 3 }, 20, 'dismantle', true).action, 'wait');
+});
+
 test('animação é pulada antes de verificar equipamentos', () => {
   const cycle = { phase: 'animation' };
   assert.equal(nextBagStep(cycle, { ok: true, canSkip: true, busy: true }).action, 'skip');

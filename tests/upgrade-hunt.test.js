@@ -87,14 +87,9 @@ test('troca na última bag e repete a rota após uma melhoria nova na fase mais 
   assert.equal(f.phase.atual, 65);
   f.guarantee.vale = true;
   f.tick();
-  assert.equal(f.game.e.herois.Sorcerer.equip[0], f.strongest);
+  assert.equal(f.game.e.herois.Sorcerer.equip[0], f.target);
   assert.equal(f.phase.atual, 65);
-  f.guarantee.vale = false;
   f.tick();
-  assert.match(f.sync().upgradeStatus, /8-8.*Wand of Everblazing.*5%/);
-  f.boss('campeao', 50);
-  f.tick();
-  f.guarantee.vale = true;
   assert.match(f.sync().upgradeStatus, /8-8.*Cobra Wand.*próxima bag/);
   assert.equal(f.game.e.herois.Sorcerer.equip[0], f.target);
   f.phase.maxima = 79;
@@ -102,7 +97,7 @@ test('troca na última bag e repete a rota após uma melhoria nova na fase mais 
   f.drop({ id: 8, fase: 65, melhora: true });
   f.tick();
   assert.equal(f.phase.atual, 78);
-  assert.equal(f.commands.length, 6);
+  assert.equal(f.commands.length, 5);
   f.drop({ id: 9, fase: 78, melhora: true });
   f.tick();
   f.guarantee.faltam = 19;
@@ -144,73 +139,72 @@ test('só usa peças travadas e aceita outro nome salvo durante a hunt', () => {
   assert.equal(f.ri.ouvintesDeEvento.length, 1);
 });
 
-test('usa o melhor item compatível nas ondas e troca somente nos últimos 5% de cada boss', () => {
-  const f = fixture();
-  const equip = f.game.e.herois.Sorcerer.equip;
-  const bag = f.game.e.bolsa;
-  bag.push({ ...f.strongest, id: 20, espaco: 1, forca: 9000 });
-  bag.push({ ...f.strongest, id: 21, dono: 'Knight', quem_pode_usar: ['Knight'], forca: 8000 });
+test('recusa a troca se o ID do Lion Spangenhelm aponta para outro modelo no jogo', () => {
+  const f = fixture(2);
+  f.food.nome = f.settings.upgrade.food = 'Spangenhelm';
+  f.target.nome = 'Lion Spangenhelm';
+  f.settings.upgrade.target = 'lion spanhelm';
+  f.food.base = 'spangenhelm';
+  f.target.base = 'lion-spangenhelm';
+  f.game.config = { itens: { itens: [
+    { id: 'spangenhelm', nome: 'Spangenhelm' },
+    { id: 'lion-spangenhelm', nome: 'Lion Spangenhelm' },
+    { id: 'terra-helmet', nome: 'Terra Helmet' }
+  ] } };
+  f.sync();
+  f.tick();
+  f.tick();
+  f.game.e.bolsa = f.game.v.bolsa.map(item => item.id === f.target.id ? { ...item, base: 'terra-helmet' } : item);
+  f.guarantee.faltam = 1;
+  assert.match(f.sync().upgradeStatus, /Identificação divergente para Lion Spangenhelm/);
+  assert.equal(f.game.e.herois.Sorcerer.equip[2], f.food);
+  assert.equal(f.commands.some(command => command.id === f.target.id), false);
+});
+
+test('só equipa os dois elmos informados durante todo o ciclo, mesmo com um elmo mais forte na bolsa', () => {
+  const f = fixture(2);
+  f.food.nome = f.settings.upgrade.food = 'Spangenhelm';
+  f.target.nome = f.settings.upgrade.target = 'Lion Spangenhelm';
+  f.strongest.nome = 'Outro Helmet';
   f.sync();
   f.tick();
   f.tick();
   f.guarantee.faltam = 1;
   f.tick();
   f.tick();
-  assert.equal(equip[0], f.strongest);
-  f.guarantee.vale = false;
-  f.boss('comum', 10);
-  f.tick();
-  assert.equal(equip[0], f.strongest);
-  f.boss('campeao', 50);
-  const twins = f.game.e.luta.onda.monstros;
-  twins.push({ tipo: 'campeao', vida: 51, vida_max: 1000 });
-  f.tick();
-  assert.equal(equip[0], f.strongest);
-  twins[0].vida = 0;
-  twins[1].vida = 50;
-  f.tick();
-  assert.equal(equip[0], f.target);
-  f.guarantee.vale = true;
-  f.tick();
-  twins[1].vida = 0;
-  f.tick();
-  assert.equal(equip[0], f.strongest);
-  const better = { ...f.strongest, id: 22, forca: 3000, dono: 'Druid', quem_pode_usar: ['Sorcerer'] };
-  bag.push(better);
-  f.boss('boss', 50.01);
-  f.tick();
-  assert.equal(equip[0], better);
-  f.game.e.luta.onda.monstros[0].vida = 50;
-  f.tick();
-  assert.equal(equip[0], f.target);
-  f.tick();
-  assert.equal(f.commands.filter(command => command.id === f.target.id).length, 2);
+  for (const tipo of ['comum', 'campeao', 'boss']) {
+    for (const vida of [1000, 51, 50, 1]) {
+      f.boss(tipo, vida);
+      f.tick();
+      assert.equal(f.game.e.herois.Sorcerer.equip[2], f.target);
+    }
+  }
   f.drop({ id: 23, fase: 78, melhora: true });
   f.guarantee.faltam = 19;
   f.tick();
   f.tick();
-  assert.equal(equip[0], f.food);
-  assert.equal(f.phase.atual, 65);
+  const equippedIds = f.commands.filter(command => command.tipo === 'equipar').map(command => command.id);
+  assert.deepEqual(equippedIds, [f.food.id, f.target.id, f.food.id]);
 });
 
-test('mantém o item de melhoria reservado mesmo se for a peça de maior poder', () => {
+test('recebe a melhoria durante uma onda comum e retorna ao farm sem equipar a peça mais forte', () => {
   const f = fixture();
-  f.target.forca = 4000;
   f.sync();
   f.tick();
   f.tick();
   f.guarantee.faltam = 1;
   f.tick();
   f.tick();
-  f.boss('boss', 51);
-  f.tick();
-  assert.equal(f.game.e.herois.Sorcerer.equip[0], f.strongest);
-  f.boss('boss', 49);
-  f.tick();
+  assert.equal(f.phase.atual, 78);
   assert.equal(f.game.e.herois.Sorcerer.equip[0], f.target);
-  f.game.e.luta.fase = 'caido';
+  f.boss('comum', 800);
+  f.drop({ id: 9, fase: 78, melhora: true });
+  f.guarantee.faltam = 19;
   f.tick();
-  assert.equal(f.game.e.herois.Sorcerer.equip[0], f.strongest);
+  f.tick();
+  assert.equal(f.phase.atual, 65);
+  assert.equal(f.game.e.herois.Sorcerer.equip[0], f.food);
+  assert.equal(f.commands.some(command => command.id === f.strongest.id), false);
 });
 
 test('usa a fase escolhida, volta ao farm e usa a última liberada ao limpar o campo', () => {
@@ -265,7 +259,7 @@ test('exige nomes diferentes e alterna dois anéis travados pelo nome informado'
   assert.equal(equipped[2], f.target);
   f.food.travado = false;
   assert.match(f.sync().upgradeStatus, /Trave o item/);
-  assert.equal(f.commands.length, 6);
+  assert.equal(f.commands.length, 5);
 });
 
 test('valida a família e a compatibilidade com o personagem antes de trocar', () => {
@@ -324,6 +318,24 @@ test('farma e retorna à fase de bags escolhida, mesmo quando a 7-5 está bloque
   assert.equal(f.phase.atual, 65);
 });
 
+test('confere a garantia com o alvo na fase de destino, mesmo se ela sumir na fase de farm', () => {
+  const f = fixture(3);
+  f.settings.upgrade.farmPhase = '7-8';
+  f.settings.upgrade.phase = '11-4';
+  f.phase.maxima = 112;
+  f.sync();
+  f.tick();
+  f.tick();
+  f.guarantee.faltam = 1;
+  f.tick();
+  f.guarantee.vale = false;
+  f.tick();
+  assert.equal(f.phase.atual, 104);
+  assert.equal(f.game.e.herois.Sorcerer.equip[3], f.target);
+  f.guarantee.vale = true;
+  assert.match(f.sync().upgradeStatus, /11-4.*Cobra Wand.*próxima bag/);
+});
+
 test('restaura o food e interrompe as trocas quando o alvo retira a garantia', () => {
   const f = fixture();
   f.sync();
@@ -339,7 +351,7 @@ test('restaura o food e interrompe as trocas quando o alvo retira a garantia', (
   f.guarantee.vale = true;
   assert.match(f.sync().upgradeStatus, /Garantia indisponível com Cobra Wand/);
   assert.equal(f.game.e.herois.Sorcerer.equip[0], f.food);
-  assert.equal(f.commands.length, 7);
+  assert.equal(f.commands.length, 6);
 });
 
 test('aguarda a confirmação do equipamento antes de mudar de fase e reconhece a melhoria pelo contador', async () => {
@@ -350,7 +362,7 @@ test('aguarda a confirmação do equipamento antes de mudar de fase e reconhece 
   const apply = f.game.cmd;
   let confirm;
   f.game.cmd = command => {
-    if (command.tipo !== 'equipar' || command.id !== f.strongest.id) return apply(command);
+    if (command.tipo !== 'equipar' || command.id !== f.target.id) return apply(command);
     return { pendente: true, quandoChegar: callback => { confirm = () => callback(apply(command)); } };
   };
   f.guarantee.faltam = 1;
@@ -361,9 +373,8 @@ test('aguarda a confirmação do equipamento antes de mudar de fase e reconhece 
   confirm();
   await Promise.resolve();
   f.tick();
-  assert.equal(f.game.e.herois.Sorcerer.equip[0], f.strongest);
+  assert.equal(f.game.e.herois.Sorcerer.equip[0], f.target);
   assert.equal(f.phase.atual, 78);
-  f.tick();
   f.game.e.bags_sem_melhora = 0;
   f.guarantee.faltam = 19;
   f.tick();

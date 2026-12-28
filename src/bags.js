@@ -1,4 +1,5 @@
 import { gradeCatalog, itemGrade } from './loot.js';
+import { itemName } from './upgrade-hunt.js';
 
 export const DEFAULT_BAG_THRESHOLD = 20;
 export const MAX_BAG_THRESHOLD = 9999;
@@ -28,7 +29,8 @@ export function validInventoryRules(rules) {
 }
 
 // Runs inside the same-origin game frame. All mutations use the game's own commands.
-export async function bagOperation(operation, tierSelections = [], rules = null, gradeOf = itemGrade, catalogOf = gradeCatalog) {
+export async function bagOperation(operation, tierSelections = [], rules = null, gradeOf = itemGrade,
+  catalogOf = gradeCatalog, upgrade = null, normalizeName = itemName) {
   if (location.origin !== 'https://rubini.live' || !/^\/jogos\/?$/.test(location.pathname))
     return { ok: false, reason: 'Origem inválida.' };
   const frame = [...document.querySelectorAll('iframe')].find(f => {
@@ -67,8 +69,10 @@ export async function bagOperation(operation, tierSelections = [], rules = null,
   }
   function eligible() {
     const reserved = tierDonors();
+    const names = [upgrade?.food, upgrade?.target].filter(Boolean).map(name => normalizeName(name).toLowerCase());
+    if (upgrade) for (const change of recommendations()) reserved.add(change.entra?.id);
     const candidates = currentItems().filter(i => i && !i.travado && !i.unico && !i.escondida &&
-      !improved(i) && !reserved.has(i.id));
+      !improved(i) && !reserved.has(i.id) && !names.includes(normalizeName(i.nome).toLowerCase()));
     if (!rules) return candidates;
 
     const catalog = game.config?.itens?.itens;
@@ -151,7 +155,8 @@ export async function bagOperation(operation, tierSelections = [], rules = null,
     ? space.casas : space && !space.sem_limite && Number.isSafeInteger(space.colunas) &&
       Number.isSafeInteger(space.linhas) && space.colunas > 0 && space.linhas > 0
       ? space.colunas * space.linhas : null;
-  if (operation === 'inspect') return { ok: true, count: queue.length, items: items.length, full: game.v.bags.cheia,
+  if (operation === 'inspect') return { ok: true, count: queue.length,
+    items: Number.isSafeInteger(space?.usadas) ? space.usadas : items.length, full: game.v.bags.cheia,
     capacity,
     eligible: eligible().length, recommended: Math.max(recommendations().length, items.filter(improved).length,
       summaryEquip && !summaryEquip.disabled ? 1 : 0),
@@ -218,6 +223,7 @@ export async function bagOperation(operation, tierSelections = [], rules = null,
     if (!button) return { ok: false, reason: 'Botão Abrir todas indisponível.' };
     result = await observe('abrir_bag', () => { button.click(); return true; });
   } else if (operation === 'equip') {
+    if (upgrade) return { ok: false, reason: 'A hunt por melhoria usa apenas os itens informados.' };
     const evidence = recommendations().length || currentItems().some(improved) || (summaryEquip && !summaryEquip.disabled);
     let prepared = false;
     if (!summaryEquip || summaryEquip.disabled) {
@@ -243,10 +249,10 @@ export async function bagOperation(operation, tierSelections = [], rules = null,
     });
   } else if (operation === 'dismantle' || operation === 'sell') {
     const selling = operation === 'sell';
-    if (recommendations().length || currentItems().some(improved) || (summaryEquip && !summaryEquip.disabled))
+    if (!upgrade && (recommendations().length || currentItems().some(improved) || (summaryEquip && !summaryEquip.disabled)))
       return { ok: false, reason: 'Ainda há equipamentos recomendados.' };
     await closeSummary();
-    if (recommendations().length || currentItems().some(improved))
+    if (!upgrade && (recommendations().length || currentItems().some(improved)))
       return { ok: false, reason: 'As recomendações mudaram. Desmanche bloqueado.' };
     const selected = eligible().slice(0, 120);
     if (!selected.length) return { ok: true, skipped: true };
@@ -266,17 +272,19 @@ export async function bagOperation(operation, tierSelections = [], rules = null,
     reason: result?.motivo || (result?.ok ? null : 'Operação recusada.') };
 }
 
-export const bagExpression = (operation, tierSelections = [], rules = null) => {
+export const bagExpression = (operation, tierSelections = [], rules = null, upgrade = null) => {
   const call = '(' + bagOperation.toString() + ')(' +
     [operation, tierSelections, rules].map(value => JSON.stringify(value)).join(',') + ',(' +
-    itemGrade.toString() + '),(' + gradeCatalog.toString() + '))';
+    itemGrade.toString() + '),(' + gradeCatalog.toString() + '),' + JSON.stringify(upgrade) +
+    ',(' + itemName.toString() + '))';
   if (operation === 'inspect') return call;
   return `(async () => {
     const watcher = globalThis.__rubiniGame || globalThis.window?.__rubiniGame;
-    if (!watcher) return ${call};
     const upgrade = globalThis.window?.__rubiniUpgrade;
-    if (watcher.tierPending || upgrade?.upgradePending || watcher.inventoryBusy ||
-        (upgrade && ['equip', 'sell', 'dismantle'].includes(${JSON.stringify(operation)}))) return { tierPending: true };
+    if (watcher?.tierPending || upgrade?.upgradePending || watcher?.inventoryBusy ||
+        (upgrade && (${JSON.stringify(operation)} === 'equip' || !${JSON.stringify(!!upgrade)})))
+      return { tierPending: true };
+    if (!watcher) return ${call};
     watcher.inventoryBusy = true;
     try { return await ${call}; }
     finally { watcher.inventoryBusy = false; }
@@ -285,7 +293,7 @@ export const bagExpression = (operation, tierSelections = [], rules = null) => {
 
 // One operation per cycle. Failures require re-enabling the feature to avoid
 // repeating a mutation whose delivery may be uncertain.
-export function nextBagStep(cycle, inventory, threshold = DEFAULT_BAG_THRESHOLD, mode = 'dismantle', keepItems = false) {
+export function nextBagStep(cycle, inventory, threshold = DEFAULT_BAG_THRESHOLD, mode = 'dismantle', upgrade = false) {
   if (!['sell', 'dismantle'].includes(mode)) return { action: 'wait', status: 'Inventário automático desativado.' };
   if (!validBagThreshold(threshold)) threshold = DEFAULT_BAG_THRESHOLD;
   if (!inventory.ok) return { action: 'wait', status: inventory.reason };
@@ -297,13 +305,17 @@ export function nextBagStep(cycle, inventory, threshold = DEFAULT_BAG_THRESHOLD,
     return { action: 'advance', phase: 'equip', status: 'Verificando equipamentos.' };
   }
   if (inventory.busy) return { action: 'wait', status: 'Aguardando o jogo.' };
-  if (keepItems && cycle.phase !== 'idle') return { action: 'keep', status: 'Guardando itens da hunt por melhoria.' };
+  if (upgrade && cycle.phase !== 'idle') return { action: 'keep', status: 'Guardando itens da hunt por melhoria.' };
   if (cycle.phase === 'idle') {
-    if (!keepItems && inventory.count === 0 && Number.isSafeInteger(inventory.capacity) && inventory.capacity > 0 &&
-        inventory.items * 2 >= inventory.capacity && (inventory.eligible || inventory.recommended)) {
+    const halfFull = Number.isSafeInteger(inventory.capacity) && inventory.capacity > 0 &&
+      inventory.items * 2 >= inventory.capacity;
+    if (upgrade && halfFull && inventory.eligible) return mode === 'sell'
+      ? { action: 'sell', status: 'Vendendo itens elegíveis da bolsa.' }
+      : { action: 'dismantle', status: 'Desmontando itens elegíveis da bolsa.' };
+    if (!upgrade && inventory.count === 0 && halfFull && (inventory.eligible || inventory.recommended)) {
       return { action: 'advance', phase: 'equip', status: 'Bolsa com pelo menos 50% de ocupação · verificando equipamentos.' };
     }
-    if (inventory.count < threshold && !(keepItems && inventory.full && inventory.count > 0))
+    if (inventory.count < threshold && !(upgrade && inventory.full && inventory.count > 0))
       return { action: 'wait', status: 'Aguardando ' + threshold + ' bags (' + inventory.count + '/' + threshold + ').' };
     return { action: 'open', status: 'Abrindo bags.' };
   }

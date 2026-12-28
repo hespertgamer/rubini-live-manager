@@ -271,12 +271,12 @@ export class FuryMonitor {
         throw new Error('A animação demorou além do esperado. Revise a abertura.');
       const tierSelections = account.tierEnabled ? account.tierSelections || [] : [];
       const rules = account.inventoryRules?.[mode];
-      const inventory = await evaluatePage(page, bagExpression('inspect', tierSelections, rules), { awaitPromise: true });
+      const upgrade = huntMode(account) === 'upgrade' ? account.upgrade : null;
+      const inventory = await evaluatePage(page, bagExpression('inspect', tierSelections, rules, upgrade), { awaitPromise: true });
       if (cycle.halted) {
         state.bags = { status: cycle.error, halted: true }; return;
       }
-      const keepItems = huntMode(account) === 'upgrade';
-      const step = nextBagStep(cycle, inventory, account.bagThreshold ?? DEFAULT_BAG_THRESHOLD, mode, keepItems);
+      const step = nextBagStep(cycle, inventory, account.bagThreshold ?? DEFAULT_BAG_THRESHOLD, mode, !!upgrade);
       state.bags = { status: step.status, count: inventory.count ?? null };
       if (step.action === 'advance') {
         cycle.phase = step.phase;
@@ -288,11 +288,11 @@ export class FuryMonitor {
         throw new Error('Recomendações persistem. Revise a bolsa antes de reativar.');
       const current = this.store.get(id);
       if (inventoryMode(current) !== mode || current.inventoryRules?.[mode] !== rules ||
-          (huntMode(current) === 'upgrade') !== keepItems) return;
-      if (['dismantle', 'sell'].includes(step.action) && !cycle.equipmentVerified)
+          (huntMode(current) === 'upgrade' ? current.upgrade : null) !== upgrade) return;
+      if (['dismantle', 'sell'].includes(step.action) && !upgrade && !cycle.equipmentVerified)
         throw new Error('Equipamento ainda não verificado. Desmanche bloqueado.');
       attemptedAction = step.action;
-      const result = await evaluatePage(page, bagExpression(step.action, tierSelections, rules), { awaitPromise: true, timeout: 32000 });
+      const result = await evaluatePage(page, bagExpression(step.action, tierSelections, rules, upgrade), { awaitPromise: true, timeout: 32000 });
       if (result?.tierPending) return;
       if (!result?.ok) throw new Error(result?.reason || 'Operação recusada.');
       await this.logAction(id, 'bags_' + step.action, result.skipped ? 'sem alteração' : 'ok');
