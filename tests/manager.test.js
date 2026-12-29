@@ -359,11 +359,15 @@ test('compara os três rendimentos em uma passagem pelas fases desbloqueadas sem
     window: { SITE: { estadoDaSessao: () => ({ logado: true, nick: 'ContaTeste' }) } },
     document: { querySelectorAll: () => [frame] } };
   const read = () => JSON.parse(JSON.stringify(vm.runInNewContext(identityExpression, context)));
-  assert.deepEqual(read().hunts, {
-    current: 1, exp: { phase: 3, rate: 450, currentRate: 150 },
-    gold: { phase: 2, rate: 250, currentRate: 50 }, bag: { phase: 1, rate: 0.75, currentRate: 0.75 }
-  });
-  assert.deepEqual(visited, [2, 3]);
+  const hunts = read().hunts;
+  assert.equal(hunts.current, 1);
+  assert.equal(hunts.exp.currentRate, 150);
+  assert.equal(hunts.gold.currentRate, 50);
+  assert.equal(hunts.bag.currentRate, 0.75);
+  assert.deepEqual(hunts.exp.top.map(item => item.phase), [3, 2]);
+  assert.deepEqual(hunts.gold.top.map(item => item.phase), [2, 3]);
+  assert.deepEqual(hunts.bag.top.map(item => item.phase), [1, 3]);
+      assert.deepEqual(visited, [2, 3]);
   assert.equal(game.e.fase.atual, 1);
   game.v.ritmo.xp = 450;
   assert.equal(read().hunts.exp.phase, 1);

@@ -71,7 +71,8 @@ export function watchGame(settings) {
       for (const check of watcher.checks) {
         try { check(watcher, snapshot); }
         catch (error) {
-          if (check === checkTier) watcher.tierStatus = 'Forja · ' + error.message;
+          if (check === checkRaid) watcher.raidStatus = 'Raid · ' + error.message;
+          else if (check === checkTier) watcher.tierStatus = 'Forja · ' + error.message;
           else watcher.status = 'Fury · ' + error.message;
         }
       }
@@ -80,6 +81,8 @@ export function watchGame(settings) {
   // Refresh the handlers on manager restart while preserving in-flight commands.
   watcher.checks[0] = checkFury;
   watcher.checks[1] = checkTier;
+  watcher.checks[2] = checkRaid;
+  watcher.raidResults ??= [];
   watcher.waitingFunds ??= new Map();
   if (settings.reset) {
     watcher.attempts.clear();
@@ -88,10 +91,12 @@ export function watchGame(settings) {
   for (const key of settings.attempts || []) watcher.attempts.add(key);
   const { enabled, mode, nickname, selections } = settings;
   Object.assign(watcher, { enabled, mode, nickname, selections, expires: Date.now() + 10000 });
-  watcher.active = !!(settings.enabled || settings.selections?.length);
+  watcher.raidEnabled = settings.raidEnabled === true;
+  watcher.active = !!(settings.enabled || settings.selections?.length || watcher.raidEnabled);
   if (watcher.active && !watcher.timer) watcher.timer = setInterval(watcher.check, 50);
   watcher.check();
   return { status: watcher.enabled ? watcher.status : 'Fury pausado', results: watcher.results.splice(0),
+    raidStatus: watcher.raidStatus, raidResults: watcher.raidResults.splice(0),
     tierStatus: watcher.tierStatus, tierResults: watcher.tierResults.splice(0) };
 }
 
@@ -102,6 +107,35 @@ function readGameSnapshot(nickname) {
   const win = frame?.contentWindow, game = win?.RI?.jogo;
   if (!game || game.parado || typeof game.cmd !== 'function') return null;
   return { frame, game, motor: win.MotorRubiniIdle, view: game.v, state: game.e };
+}
+
+function checkRaid(watcher, { frame, view }) {
+  if (!watcher.raidEnabled) return;
+  const raid = view?.raid?.aberta;
+  const id = raid?.id ?? raid?.servidor;
+  const attempt = watcher.raidAttempt;
+  if (attempt?.pending && (!raid || id !== attempt.id || raid.entrou === true)) {
+    attempt.pending = false;
+    const confirmed = !!raid && id === attempt.id && raid.entrou === true;
+    watcher.raidStatus = confirmed ? 'Entrada confirmada pelo jogo.' : 'Raid encerrada sem confirmação.';
+    watcher.raidResults.push({ id: attempt.id, confirmed });
+  }
+  if (!raid) {
+    watcher.raidAttempt = null;
+    watcher.raidStatus ??= 'Aguardando chamada da raid.';
+    return;
+  }
+  if (raid.entrou === true) {
+    watcher.raidStatus = 'Entrada confirmada pelo jogo.';
+    return;
+  }
+  if (raid.fase !== 'entrada' || (attempt && attempt.id === id)) return;
+  const button = frame.contentDocument?.querySelector('.palco button.raid4-chamada.chamando[data-k="raid-entrar"]');
+  if (!button || button.hidden || button.disabled || button.getAttribute('aria-disabled') !== 'false' ||
+      !button.getClientRects().length) return;
+  watcher.raidAttempt = { id, pending: true };
+  watcher.raidStatus = 'Clique enviado. Aguardando confirmação do jogo.';
+  button.click();
 }
 
 function checkFury(watcher, { frame, game, view }) {
@@ -177,7 +211,7 @@ function checkTier(watcher, { game, motor, view, state }) {
 
 export const gameWatcherExpression = settings => {
   const helpers = [isBossOrRaidFight, furyFrame, activateFury, inspectTier, submitTier, tierAttemptKey, tierResource,
-    readGameSnapshot, checkFury, checkTier];
+    readGameSnapshot, checkFury, checkTier, checkRaid];
   return '(() => { ' + helpers.map(fn => fn.toString()).join('\n') +
     '; return (' + watchGame.toString() + ')(' + JSON.stringify(settings) + '); })()';
 };

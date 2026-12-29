@@ -33,6 +33,7 @@ export function readGameIdentity(frame) {
     .filter(hero => game.e.herois[hero]?.usada === true)
     .map(hero => ({ hero, slots: slots.map((slot, index) => ({ index, name: slot.nome })) })) : [];
   const identity = { connected: true, nickname, characters, tierCatalog };
+  if (Number.isFinite(game?.v?.frenesi?.multiplicador)) identity.berserk = game.v.frenesi.multiplicador;
   const catalog = game?.config?.itens?.itens;
   if (Array.isArray(catalog)) {
     identity.equipment = catalog.filter(item => item?.nome && item.espaco != null)
@@ -67,7 +68,7 @@ export function readGameIdentity(frame) {
     } catch { /* The game may still be loading. */ }
   }
   try {
-    const hunts = bestHunts(game, frame?.contentWindow?.MotorRubiniIdle);
+    const hunts = bestHunts(game, frame?.contentWindow?.MotorRubiniIdle, ri);
     if (hunts) identity.hunts = hunts;
   } catch { /* An unavailable estimate must not interrupt account monitoring. */ }
   return identity;

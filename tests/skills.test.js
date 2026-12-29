@@ -53,8 +53,24 @@ function fixture() {
     window: { SITE: { estadoDaSessao: () => ({ logado: true, nick: 'Conta' }) } } };
   const run = request => vm.runInNewContext(skillsExpression('Conta', request), context);
   const simulate = async build => (await run({ action: 'simulate', build })).result;
-  return { game, commands, run, simulate };
+  return { game, motor, commands, run, simulate };
 }
+
+test('hunt por dano considera bônus de área ao comparar distribuições', async () => {
+  const f = fixture();
+  const combine = f.motor.juntaOTime.bind(f.motor);
+  f.motor.juntaOTime = (numbers, sheets) => {
+    const time = combine(numbers, sheets);
+    const sum = key => sheets.reduce((total, sheet) => total + sheet[key], 0);
+    return { ...time, dano: 100000 + sum('grupo') * 10000,
+      area: sum('solo') * 0.5, andar: 1, moedas: 0 };
+  };
+  const hunt = await f.simulate('hunt-damage');
+  assert.ok(hunt.heroes.every(hero => hero.target.solo === 1));
+  assert.equal(hunt.after.area, 1);
+  const boss = await f.simulate('boss-damage');
+  assert.ok(boss.heroes.every(hero => hero.target.grupo === 1));
+});
 
 test('compara a party inteira e prioriza 50 mil de bônus coletivo sobre 49 mil individuais', async () => {
   const f = fixture();

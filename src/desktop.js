@@ -7,10 +7,12 @@ import { AccountStore, inventoryMode, huntMode } from './accounts.js';
 import { FuryMonitor } from './monitor.js';
 import { HistoryStore } from './history.js';
 import { registerUpdater } from './updater.js';
+import { LiveWord } from './live-word.js';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 let window;
 let monitor;
+let liveWord;
 const simulations = new Set();
 async function simulateBoard(id, board, options) {
   if (simulations.has(id)) throw new Error('Já existe uma simulação em andamento.');
@@ -29,13 +31,18 @@ async function simulateBoard(id, board, options) {
 if (!app.requestSingleInstanceLock()) {
   app.quit();
 } else {
-  app.on('second-instance', () => { if (window) { if (window.isMinimized()) window.restore(); window.focus(); } });
+  app.on('second-instance', () => {
+    if (!window || window.isDestroyed()) return;
+    if (window.isMinimized()) window.restore();
+    window.focus();
+  });
   app.whenReady().then(async () => {
     app.setAppUserModelId('live.rubini.manager');
     const directory = app.isPackaged ? path.join(app.getPath('userData'), 'data') : path.join(root, 'data');
     const store = await new AccountStore(directory).load();
     const history = new HistoryStore(path.join(directory, 'history'));
     monitor = new FuryMonitor(store, history);
+    liveWord = new LiveWord(monitor, BrowserWindow);
     ipcMain.handle('manager:request', async (event, route, body) => {
       if (!window || event.sender !== window.webContents || event.senderFrame !== window.webContents.mainFrame)
         throw new Error('Acesso negado.');
@@ -103,11 +110,11 @@ if (!app.requestSingleInstanceLock()) {
           if ((body.tierEnabled === true || 'tierSelections' in body) && monitor.bagBusy.has(id))
             throw new Error('Inventário em operação. Aguarde para alterar a seleção de tier.');
           await store.update(id, body);
-          if (changingUpgrade || ['furyEnabled', 'furyMode', 'tierEnabled', 'tierSelections', 'resetTierAttempts'].some(key => key in body))
+          if (changingUpgrade || ['raidEnabled', 'furyEnabled', 'furyMode', 'tierEnabled', 'tierSelections', 'resetTierAttempts'].some(key => key in body))
             await monitor.syncGame(id, body.resetTierAttempts === true);
           await monitor.logAction(id, 'settings', 'ok', { fields: Object.keys(body).filter(k =>
             ['furyEnabled', 'furyMode', 'inventoryMode', 'inventoryRules', 'bagThreshold', 'bagFillPercent', 'huntMode', 'upgrade', 'bestiaryEnabled', 'eventsEnabled', 'streamChestEnabled',
-              'tierEnabled', 'tierSelections', 'recoveryEnabled', 'resetTierAttempts'].includes(k)) });
+              'raidEnabled', 'liveWordEnabled', 'tierEnabled', 'tierSelections', 'recoveryEnabled', 'resetTierAttempts'].includes(k)) });
           if (previous !== inventoryMode(store.get(id))) monitor.resetBags(id);
           if (changingHunt) {
             const state = monitor.state(id);
@@ -127,15 +134,21 @@ if (!app.requestSingleInstanceLock()) {
       icon: path.join(root, 'public/assets/rubini-icon.png'),
       title: 'Rubini Live Manager', backgroundColor: '#11131a',
       webPreferences: { preload: path.join(root, 'src/preload.cjs'), contextIsolation: true,
-        nodeIntegration: false, sandbox: true } });
+        nodeIntegration: false, sandbox: true, backgroundThrottling: false } });
+    window.once('closed', () => {
+      window = null;
+      // The hidden Twitch window belongs to the manager and must not keep it alive.
+      liveWord.stop();
+    });
     window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
     window.webContents.on('will-navigate', (event) => event.preventDefault());
     registerUpdater(window);
     await window.loadFile(path.join(root, 'public/index.html'));
     monitor.start();
+    liveWord.start();
     if (process.argv.includes('--open-first') && store.accounts[0])
       await monitor.open(store.accounts[0].id).catch(console.error);
   }).catch((error) => { console.error(error); app.quit(); });
-  app.on('before-quit', () => { monitor?.stop(); });
+  app.on('before-quit', () => { liveWord?.stop(); monitor?.stop(); });
   app.on('window-all-closed', () => app.quit());
 }

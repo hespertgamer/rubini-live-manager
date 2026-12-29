@@ -1,6 +1,6 @@
 {
   "name": "rubini-live-manager",
-  "version": "1.0.9",
+  "version": "1.0.10",
   "private": true,
   "type": "module",
   "main": "src/main.cjs",
@@ -43,7 +43,10 @@
     "electron-builder": "^26.18.0"
   },
   "dependencies": {
+    "@tesseract.js-data/eng": "^1.0.0",
     "electron-updater": "^6.8.11",
-    "highs": "^1.16.1"
+    "highs": "^1.16.1",
+    "pngjs": "^7.0.0",
+    "tesseract.js": "^6.0.1"
   }
 }

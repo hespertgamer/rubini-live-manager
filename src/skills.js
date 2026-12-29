@@ -72,7 +72,8 @@ export async function simulateSkills(game, motor, { build, automatic = false, va
     const healing = time.cura * (duration - walkTime) +
       N.heroi.cura_fora_da_luta_por_s * time.cura_fora * time.vida * walkTime;
     return {
-      dps: dps(time), resistance: (time.vida + healing) / time.passa,
+      dps: dps(time), area: Number.isFinite(time.area) ? time.area : 0,
+      resistance: (time.vida + healing) / time.passa,
       life: time.vida, reduction: 1 - time.passa, healing: time.cura,
       walk: Math.min(time.andar, N.arvore.teto_de_andar ?? Infinity), coins: 1 + bonus + time.moedas
     };
@@ -81,7 +82,9 @@ export async function simulateSkills(game, motor, { build, automatic = false, va
   const score = stats => {
     if (build.endsWith('defense')) return stats.resistance;
     if (boss) return stats.dps;
-    return (stats.dps / before.dps) * (stats.walk / before.walk) * (stats.coins / before.coins);
+    // Area is an additional damage bonus against waves. Bosses use single-target DPS.
+    return (stats.dps * (1 + stats.area) / (before.dps * (1 + before.area))) *
+      (stats.walk / before.walk) * (stats.coins / before.coins);
   };
   const include = (hero, target) => {
     const { points, rows, current } = trees[hero];

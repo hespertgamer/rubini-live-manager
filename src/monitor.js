@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { skillsExpression } from './skills.js';
 import { legacyExpression, planRedistribution } from './legacy-apply.js';
 import { findProfilePages, inspectProfileTargets, evaluatePage, openProfile, openLoginProfile, isProfileRunning, discoverBrowserProfiles } from './chrome.js';
+import { BackgroundSessions } from './background-session.js';
 import { gameWatcherExpression } from './fury-action.js';
 import { upgradeWatcherExpression } from './upgrade-hunt.js';
 import { identityExpression, gameTelemetryExpression } from './telemetry.js';
@@ -47,6 +48,7 @@ export class FuryMonitor {
       this.logAction(id, 'recovery', status, { method }) });
     this.hunt = new HuntMonitor(store, evaluatePage, (...args) => this.logAction(...args));
     this.eventPages = new Map();
+    this.background = new BackgroundSessions();
     this.eventBusy = new Set();
     this.chestBusy = new Set();
     this.removing = new Set();
@@ -439,6 +441,7 @@ export class FuryMonitor {
     const upgrade = huntMode(account) === 'upgrade' && !this.removing.has(id) ? account.upgrade : null;
     const settings = { selections, reset, attempts: account.tierAttempts || [],
       enabled: account.furyEnabled && !this.removing.has(id),
+      raidEnabled: account.raidEnabled && !this.removing.has(id),
       mode: account.furyMode || 'all', nickname: state.identity?.nickname?.toLowerCase() };
     try {
       if (selections?.length && !this.tierMigrated.has(id)) {
@@ -452,6 +455,10 @@ export class FuryMonitor {
         if (upgrade) state.hunt = { mode: 'upgrade', status };
       }
       const result = await evaluatePage(page, combatExpression(settings));
+      state.raidStatus = settings.raidEnabled ? result.raidStatus : null;
+      for (const entry of result.raidResults) {
+        await this.logAction(id, 'raid', entry.confirmed ? 'confirmada' : 'sem confirmação', { raid: entry.id });
+      }
       if (selections?.length) {
         state.tier = { ...state.tier, status: result.tierStatus || 'Aguardando equipamento.' };
       }
@@ -480,13 +487,16 @@ export class FuryMonitor {
       }
     } catch (error) {
       state.status = 'Monitor · ' + error.message;
+      if (settings.raidEnabled) state.raidStatus = state.status;
       if (upgrade) state.hunt = { mode: 'upgrade', status: state.status };
       if (selections?.length) state.tier = { ...state.tier, status: state.status };
     }
   }
   stopGame(id) {
+    this.state(id).raidStatus = null;
     const page = this.eventPages.get(id);
     if (page) {
+      this.background.release(page);
       void evaluatePage(page, combatExpression({ enabled: false })).catch(() => {});
       if (this.state(id).hunt?.mode === 'upgrade')
         void evaluatePage(page, upgradeWatcherExpression(null)).catch(() => {});
@@ -632,6 +642,7 @@ export class FuryMonitor {
       await this.recordImprovement(id, identity);
       if (this.eventPages.get(id) !== page) this.stopGame(id);
       this.eventPages.set(id, page);
+      await this.background.ensure(page);
       await this.syncGame(id);
       state.mapping = mapping;
       if (mapping?.game) { this.recovery.clear(id); state.recovery = null; }
@@ -668,6 +679,7 @@ export class FuryMonitor {
     clearInterval(this.discoveryTimer);
     clearInterval(this.eventTimer);
     for (const id of this.eventPages.keys()) this.stopGame(id);
+    this.background.close();
   }
 }
 

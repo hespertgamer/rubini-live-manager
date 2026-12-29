@@ -34,7 +34,12 @@ class Element {
 
 test('interface alterna contas e seções sem reconstruir controles a cada atualização', async () => {
   const nodes = new Map();
+  const rootClasses = new Set();
   const document = {
+    documentElement: { classList: { toggle(name, enabled) {
+      if (enabled) rootClasses.add(name);
+      else rootClasses.delete(name);
+    } } },
     querySelector: selector => {
       if (!nodes.has(selector)) nodes.set(selector, new Element());
       return nodes.get(selector);
@@ -75,25 +80,31 @@ test('interface alterna contas e seções sem reconstruir controles a cada atual
     } } });
   vm.runInContext(await readFile(new URL('../public/app.js', import.meta.url), 'utf8'), context);
   await vm.runInContext('refresh()', context);
+  accounts[0].identity.berserk = 2;
+  await vm.runInContext('refresh()', context);
+  assert.equal(rootClasses.has('berserk-mode'), true);
+  accounts[0].identity.berserk = 1;
+  await vm.runInContext('refresh()', context);
+  assert.equal(rootClasses.has('berserk-mode'), false);
   const panel = nodes.get('#accounts').children[0];
   accounts[0].clicks = 12;
   accounts[0].identity.hunts = {
-    current: 2, exp: { phase: 66, rate: 1200.5, currentRate: 92 },
-    gold: { phase: 41, rate: 250, currentRate: 80 }, bag: { phase: 12, rate: 1.25, currentRate: 0.5 }
+    current: 2, seconds: 120, clears: 2, deaths: 0, safe: true, exp: { phase: 66, rate: 72030, currentRate: 5520, measured: true, margin: 0.15 },
+    gold: { phase: 41, rate: 15000, currentRate: 4800, margin: 0.15 }, bag: { phase: 12, rate: 75, currentRate: 30, margin: 0.15 }
   };
   await vm.runInContext('refresh()', context);
   assert.equal(nodes.get('#accounts').children[0], panel);
   const indicator = panel.children.find(item => item.className === 'hunt-indicator');
   assert.equal(indicator.children[0].children[1].textContent, 'Episódio 1 · Fase 2');
-  assert.equal(indicator.children[0].children[2].textContent, '92 XP/min · 80 moedas/min · 0,5 bags/min');
-  assert.deepEqual(indicator.children.slice(1, 4).map(row => row.children[1].textContent),
+  assert.equal(indicator.children[0].children[2].textContent, '5.520 XP/min · 4.800 moedas/min · 30 bags/min');
+  assert.deepEqual(indicator.children.slice(1, 4).map(row => row.children[1].children[1].children[0].textContent),
     ['Episódio 7 · Fase 6', 'Episódio 5 · Fase 1', 'Episódio 2 · Fase 2']);
-  assert.deepEqual(indicator.children.slice(1, 4).map(row => row.children[2].textContent),
-    ['1.200,5 XP/min', '250 moedas/min', '1,25 bags/min']);
+  assert.deepEqual(indicator.children.slice(1, 4).map(row => row.children[1].children[1].children[1].textContent),
+    ['72.030 XP/min · ±15%', '15.000 moedas/min · ±15%', '75 bags/min · ±15%']);
   accounts[0].identity.improvement = { remaining: 9 };
   accounts[0].identity.owl = { available: true, seconds: 10500, price: 56000 };
   await vm.runInContext('refresh()', context);
-  assert.match(indicator.children[4].textContent, /Faltam 9 bags/);
+  assert.match(indicator.children[5].textContent, /Faltam 9 bags/);
   assert.match(indicator.lastElementChild.textContent, /2h 55min · Compra automática · 56.000 moedas/);
   accounts[0].huntMode = 'bag';
   await vm.runInContext('refresh()', context);
@@ -105,6 +116,10 @@ test('interface alterna contas e seções sem reconstruir controles a cada atual
     /Contador de melhoria.*Episódio 12 · Fase 4.*Falta 1 bag/);
   assert.match(vm.runInContext("terminalLine({ type: 'action', action: 'hunt_exp', details: { phase: 10, perEpisode: 5 } })", context),
     /Episódio 2 · Fase 5/);
+  assert.match(vm.runInContext("terminalLine({ type: 'action', action: 'live_word', status: 'ok', details: { text: 'Golden Boots', elapsed: 251, points: 50 } })", context),
+    /Palavra da live · Acerto confirmado · Golden Boots · Envio em 251 ms · \+50 pontos/);
+  assert.doesNotMatch(vm.runInContext("terminalLine({ type: 'action', action: 'live_word', status: 'errou', details: { text: 'Teste', elapsed: 100, points: 0 } })", context),
+    /pontos/);
   nodes.get('#accounts').children[0].children[1].children[1].onclick();
   const hunt = nodes.get('#accounts').children[0].children[3].children[0];
   assert.deepEqual(hunt.children[1].children.map(choice => choice.textContent), ['Por EXP', 'Por Gold', 'Por Bag', 'Por Bestiário', 'Por Melhoria', 'Baús X-10']);

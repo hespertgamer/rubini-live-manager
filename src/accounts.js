@@ -124,6 +124,7 @@ export class AccountStore {
       account.displayName = name;
     }
     if (typeof changes.furyEnabled === 'boolean') account.furyEnabled = changes.furyEnabled;
+    if (typeof changes.raidEnabled === 'boolean') account.raidEnabled = changes.raidEnabled;
     if ('browser' in changes) account.browser = changes.browser;
     if ('furyMode' in changes) account.furyMode = changes.furyMode;
     if (typeof changes.bagsEnabled === 'boolean') {
@@ -142,6 +143,7 @@ export class AccountStore {
     if ('upgrade' in changes) account.upgrade = upgrade;
     if (typeof changes.eventsEnabled === 'boolean') account.eventsEnabled = changes.eventsEnabled;
     if (typeof changes.streamChestEnabled === 'boolean') account.streamChestEnabled = changes.streamChestEnabled;
+    if (typeof changes.liveWordEnabled === 'boolean') account.liveWordEnabled = changes.liveWordEnabled;
     if (typeof changes.tierEnabled === 'boolean') account.tierEnabled = changes.tierEnabled;
     if ('tierSelections' in changes) account.tierSelections = changes.tierSelections;
     const previousRules = account.inventoryRules;

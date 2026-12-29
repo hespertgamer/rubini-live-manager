@@ -1,7 +1,42 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import vm from 'node:vm';
-import { isBossOrRaidFight, furyActionExpression } from '../src/fury-action.js';
+import { isBossOrRaidFight, furyActionExpression, gameWatcherExpression } from '../src/fury-action.js';
+
+test('Raid clica uma vez por chamada e só confirma a participação informada pelo jogo', () => {
+  let clicks = 0;
+  const button = {
+    hidden: true, getAttribute: () => 'false', getClientRects: () => [{}],
+    click: () => { clicks++; }
+  };
+  const raid = { aberta: { id: 15, fase: 'entrada', entrou: false } };
+  const game = { v: { raid }, cmd() {} };
+  const frame = { src: '/jogo/jogo.html', contentWindow: { RI: { jogo: game } },
+    contentDocument: { querySelector: selector => selector.includes('raid-entrar') ? button : null } };
+  const context = {
+    URL, location: { origin: 'https://rubini.live', pathname: '/jogos/', href: 'https://rubini.live/jogos/' },
+    document: { querySelectorAll: () => [frame] },
+    window: { SITE: { estadoDaSessao: () => ({ logado: true, nick: 'conta' }) } },
+    setInterval: () => 1, clearInterval() {}
+  };
+  const sync = (raidEnabled = true) => vm.runInNewContext(
+    gameWatcherExpression({ raidEnabled, nickname: 'conta' }), context);
+  sync();
+  button.hidden = false;
+  sync(false);
+  assert.equal(clicks, 0);
+  sync();
+  assert.equal(sync().raidResults.length, 0);
+  assert.equal(clicks, 1);
+  raid.aberta = { id: 15, fase: 'luta', entrou: true };
+  assert.equal(sync().raidResults[0].confirmed, true);
+  assert.equal(sync().raidResults.length, 0);
+  raid.aberta = { id: 16, fase: 'entrada', entrou: false };
+  sync();
+  assert.equal(clicks, 2);
+  raid.aberta = null;
+  assert.equal(sync().raidResults[0].confirmed, false);
+});
 
 test('Fury restrito exige boss em luta ou raid com participação ativa', () => {
   assert.equal(isBossOrRaidFight({ e: { luta: { fase: 'lutando', onda: { tipo: 'boss' } } } }), true);

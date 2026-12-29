@@ -270,8 +270,8 @@ function checkUpgrade(watcher, { game, frame, state, view }) {
     if (!updateHuntSkills(watcher, cycle, frame, 'hunt-damage', destination.number)) return;
     if (goldFarm && (!cycle.gold || cycle.gold.nextAt <= Date.now() || cycle.gold.phase > phase.maxima)) {
       if (cycle.retryGoldAt > Date.now()) return report('Aguardando dados de rendimento por gold.');
-      const best = bestHunts(game, frame.contentWindow.MotorRubiniIdle)?.gold;
-      if (!best) {
+      const best = bestHunts(game, frame.contentWindow.MotorRubiniIdle, frame.contentWindow.RI)?.gold;
+      if (!best?.phase) {
         cycle.retryGoldAt = Date.now() + 1000;
         return report('Aguardando dados de rendimento por gold.');
       }

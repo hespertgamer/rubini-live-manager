@@ -38,9 +38,9 @@ export async function bestiaryBridge(action, request = {}, calculateHunts) {
       return { ok: false, reason: 'Conta indisponível.' };
     if (game.parado || game.v.fase.atual !== phase.atual || !calculateHunts)
       return { ok: false, reason: 'Aguardando combate.' };
-    const hunts = calculateHunts(game, frame.contentWindow.MotorRubiniIdle);
+    const hunts = calculateHunts(game, frame.contentWindow.MotorRubiniIdle, ri);
     const best = hunts?.[request.mode];
-    if (!best) return { ok: false, reason: 'Aguardando dados de rendimento.' };
+    if (!best?.phase) return { ok: false, reason: 'Aguardando uma fase com previsão de vitória.' };
     const changed = best.phase !== hunts.current;
     const result = await setPhase(changed ? best.phase : null, hunts.current);
     return result.ok ? { ok: true, best, changed, perEpisode } : result;

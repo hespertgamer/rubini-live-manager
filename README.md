@@ -18,7 +18,13 @@ Para importar uma sessão externa, use um diretório de dados dedicado e habilit
 
 ## Hunt
 
-O cartão da conta mostra a hunt atual e as melhores fases desbloqueadas para XP/min, moedas/min e bags/min. O manager estima os três rendimentos com o cálculo dos status do jogo, usando a formação, o frenesi e os bônus atuais. Em caso de empate, prioriza a fase atual.
+O cartão da conta mostra a hunt atual e até três fases recomendadas por XP/min, moedas/min e bags/min. Cada posição representa um episódio diferente. A XP geral acompanha o herói com menor ganho. A XP individual e as moedas ganhas aparecem após 60 segundos de combate observado. As bags exigem também dois clears. O manager usa os últimos 15 minutos com a mesma formação, equipamentos, habilidades, velocidade e bônus. As amostras ficam no armazenamento local do navegador para reutilização após recarregar o jogo, quando esse armazenamento está disponível.
+
+O tema Berserk acompanha o Berserk da conta selecionada e volta ao tema normal quando o multiplicador retorna a 1 ou a sessão desconecta.
+
+O ranking usa as taxas do cálculo do jogo para a build e o Berserk atuais. As taxas do ranking não acompanham a variação das runs observadas. O resumo da hunt atual mostra as taxas medidas e a duração média entre clears consecutivos, em segundos. A margem do ranking começa em 15% e aumenta com o déficit de power e a previsão de derrota.
+
+O ranking exclui fases cujo power recomendado supera o power do grupo em mais de 33%. A hunt automática utiliza o mesmo ranking.
 
 O manager exibe a posição da fase dentro do episódio. Por exemplo, a fase 66 aparece como **Episódio 7 · Fase 6** quando há dez fases por episódio.
 

@@ -498,6 +498,7 @@ function improvementText(counter) {
   if (counter.remaining === 1 && counter.available === undefined) return 'Limite atingido · Aguardando confirmação da garantia';
   return counter.remaining === 1 ? 'Falta 1 bag' : 'Faltam ' + counter.remaining + ' bags';
 }
+const huntWhole = new Intl.NumberFormat('pt-BR', { maximumFractionDigits: 0 });
 function huntIndicator() {
   const panel = el('section', null, 'hunt-indicator');
   const current = live(el('strong'), a => {
@@ -506,23 +507,56 @@ function huntIndicator() {
   });
   const rates = live(el('span'), a => Object.entries(huntUnits)
     .filter(([mode]) => a.identity?.hunts?.[mode])
-    .map(([mode, unit]) => huntNumber.format(a.identity.hunts[mode].currentRate) + ' ' + unit).join(' · '));
+    .map(([mode, unit]) => {
+      const metric = a.identity.hunts[mode];
+      return huntNumber.format(metric.currentRate) + ' ' + unit;
+    }).join(' · '));
   const summary = el('div', null, 'hunt-current');
   summary.append(el('span', 'Hunt atual'), current, rates);
+  summary.append(live(el('span'), a => {
+    const h = a.identity?.hunts;
+    if (!h) return '';
+    const power = h.power && h.required ? ' · Power ' + huntWhole.format(h.power) + ' / ' + huntWhole.format(h.required) : '';
+    const duration = ' · Média das runs ' + (h.averageRunSeconds
+      ? huntNumber.format(h.averageRunSeconds) + ' s' : '—');
+    return (h.safe ? '' : 'Risco de derrota · ') + 'Amostra de ' + h.seconds + 's · ' +
+      h.clears + ' clears · ' + h.deaths + ' quedas' + power + duration;
+  }), live(el('span'), a => {
+    const heroes = a.identity?.hunts?.heroes;
+    return heroes ? Object.entries(heroes).map(([name, xp]) => name + ' ' + huntNumber.format(xp) + ' XP/min').join(' · ') :
+      'Aguardando 60s para medir a XP por herói';
+  }));
   panel.append(summary);
   for (const [mode, unit] of Object.entries(huntUnits)) {
     const row = el('div', null, 'hunt-rate');
-    const phase = live(el('strong'), a => {
-      const best = a.identity?.hunts?.[mode];
-      return best ? phaseLabel(best.phase, a.identity.perEpisode) : '—';
-    });
-    const value = live(el('span'), a => {
-      const best = a.identity?.hunts?.[mode];
-      return best ? huntNumber.format(best.rate) + ' ' + unit : '';
-    });
-    row.append(el('span', 'Melhor hunt ' + huntLabels[mode].toLowerCase()), phase, value);
+    row.append(el('h3', mode === 'exp' ? 'Experiência' : mode === 'gold' ? 'Gold' : 'Bags'));
+    for (let rank = 0; rank < 3; rank++) {
+      const candidate = a => {
+        const best = a.identity?.hunts?.[mode];
+        return best?.top?.[rank] ?? (rank === 0 && best?.phase ? best : null);
+      };
+      const entry = el('div', null, 'hunt-rank' + (rank === 0 ? ' first' : ''));
+      const position = el('span', (rank + 1) + 'º', 'hunt-rank-number');
+      const info = el('div', null, 'hunt-rank-info');
+      info.append(live(el('strong'), a => {
+        const item = candidate(a);
+        return item ? phaseLabel(item.phase, a.identity.perEpisode) : '—';
+      }), live(el('span'), a => {
+        const item = candidate(a);
+        if (!item) return '';
+        return huntNumber.format(item.rate) + ' ' + unit + ' · ±' + Math.round(item.margin * 100) + '%';
+      }));
+      entry.append(position, info);
+      row.append(entry);
+    }
     panel.append(row);
   }
+  panel.append(live(el('p', null, 'owl-status'), a => {
+    const h = a.identity?.hunts;
+    if (!h) return '';
+    return 'Até uma fase por episódio · Power recomendado até 33% acima do grupo · XP geral do herói com menor ganho.' +
+      (h.exp?.phase ? '' : ' Nenhuma fase segura identificada.');
+  }));
   const improvement = live(el('p', null, 'owl-status'), a => {
     const counter = a.identity?.improvement;
     if (!counter) return '';
@@ -580,7 +614,7 @@ function huntPanel(account) {
     } else if (selected === 'bestiary') {
       details.append(el('p', 'Prioriza a fase liberada com mais espécies pendentes e fica nela até concluir o bestiário de todas elas.'));
     } else {
-      details.append(el('p', 'Ao ativar, escolhe a fase que mais rende em ' + huntUnits[selected] +
+      details.append(el('p', 'Ao ativar, escolhe a fase com maior rendimento conservador em ' + huntUnits[selected] +
         ' e reavalia a cada minuto.'));
     }
     if (mode !== selected) {
@@ -773,7 +807,7 @@ const historyPhase = document.querySelector('#history-phase');
 const historyEntries = document.querySelector('#history-entries');
 const actionLabels = {
   legacy: 'Legacy Board', skills: 'Habilidades',
-  fury: 'Fury', tier: 'Auto tier', event: 'Coleta de evento', stream_chest: 'Stream Chest', recovery: 'Reconexão',
+  raid: 'Entrada na raid', fury: 'Fury', tier: 'Auto tier', event: 'Coleta de evento', stream_chest: 'Stream Chest', live_word: 'Palavra da live', recovery: 'Reconexão',
   bestiary_lock: 'Bloqueio do avanço automático', bestiary_phase: 'Troca de fase do bestiário',
   hunt_exp: 'Hunt por EXP', hunt_gold: 'Hunt por Gold', hunt_bag: 'Hunt por Bag',
   hunt_chests: 'Hunt de baús X-10',
@@ -795,6 +829,12 @@ const terminalFollow = document.querySelector('#terminal-follow');
 let terminalSignature = '', terminalBusy = false;
 function actionDetails(row) {
   const d = row.details || {}, parts = [];
+  if (row.action === 'live_word') {
+    if (d.text) parts.push(d.text);
+    if (Number.isFinite(d.elapsed)) parts.push('Envio em ' + d.elapsed + ' ms');
+    if (row.status === 'ok' && Number.isFinite(d.points)) parts.push('+' + d.points + ' pontos');
+    return parts;
+  }
   if (d.phase != null) parts.push(phaseLabel(d.phase, d.perEpisode, d));
   if (row.action === 'bags_improvement') {
     parts.push(improvementText(d));
@@ -822,7 +862,8 @@ function terminalLine(row) {
   if (row.type === 'clear') return prefix + 'CLEAR · ' + phaseLabel(row.phase, row.perEpisode, row) +
     ' · ' + phaseDuration(row.durationSeconds);
   const parts = actionDetails(row);
-  return prefix + 'MANAGER · ' + (actionLabels[row.action] || row.action) + ' · ' + row.status +
+  const status = row.action === 'live_word' && row.status === 'ok' ? 'Acerto confirmado' : row.status;
+  return prefix + 'MANAGER · ' + (actionLabels[row.action] || row.action) + ' · ' + status +
     (parts.length ? ' · ' + parts.join(' · ') : '');
 }
 async function refreshTerminal() {
@@ -1181,11 +1222,13 @@ function renderNavigation(accounts) {
 }
 function workspaceKey(a) {
   return JSON.stringify([a.id, a.displayName, a.source, a.browser, !!a.identity?.connected, a.identity?.nickname,
-    a.identity?.tierCatalog, a.furyEnabled, a.furyMode, a.inventoryMode, a.bagsEnabled, a.bagThreshold, a.bagFillPercent, a.inventoryRules,
-    a.huntMode, a.upgrade, a.eventsEnabled, a.streamChestEnabled, a.tierEnabled, a.tierSelections, a.recoveryEnabled, activeTab]);
+    a.identity?.tierCatalog, a.raidEnabled, a.furyEnabled, a.furyMode, a.inventoryMode, a.bagsEnabled, a.bagThreshold, a.bagFillPercent, a.inventoryRules,
+    a.huntMode, a.upgrade, a.eventsEnabled, a.streamChestEnabled, a.liveWordEnabled, a.tierEnabled, a.tierSelections, a.recoveryEnabled, activeTab]);
 }
 function renderWorkspace() {
   const account = latestAccounts.find(a => a.id === selectedId);
+  const berserk = account?.identity?.connected && account.identity.berserk > 1;
+  document.documentElement?.classList?.toggle('berserk-mode', berserk);
   if (!account) { list.replaceChildren(el('p', 'Adicione uma conta ou busque sessões abertas.', 'empty-state')); return; }
   const signature = workspaceKey(account);
   currentAccount = account;
@@ -1243,7 +1286,11 @@ function renderWorkspace() {
     content.append(el('h3', 'Controles de automação'), el('p', 'Ative os recursos e acompanhe o estado de cada um.', 'section-help'));
     const settings = el('section', null, 'settings');
     settings.append(furySetting(account),
+      setting(account, 'Entrar automaticamente na raid', 'raidEnabled', a => a.raidEnabled
+        ? a.raidStatus || 'Aguardando conexão com o jogo.' : 'Entra quando o jogo abre a chamada da raid.'),
       bagSetting(account), eventSetting(account), streamChestSetting(account),
+      setting(account, 'Responder à palavra da live', 'liveWordEnabled', a => a.liveWordEnabled
+        ? a.liveWord || 'Aguardando transmissão e jogo.' : 'Lê a palavra na Twitch e envia uma vez por rodada.'),
       setting(account, 'Auto tier', 'tierEnabled', a => a.tierEnabled
         ? (a.tier?.status || 'Aguardando peças selecionadas.') + ' · Tentativas: ' + (a.tier?.attempts || 0)
         : 'Selecione os espaços em Personagens.'),

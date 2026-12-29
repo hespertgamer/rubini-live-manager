@@ -49,7 +49,7 @@ function skillComparison(result, labels = ['Atual', 'Simulado']) {
   const number = value => legacyNumber.format(value);
   const percent = value => number(value * 100) + '%';
   const rows = [
-    ['DPS total', 'dps', number], ['Resistência estimada', 'resistance', number],
+    ['DPS total', 'dps', number], ['Bônus de dano em área', 'area', percent], ['Resistência estimada', 'resistance', number],
     ['Vida', 'life', number], ['Redução de dano', 'reduction', percent],
     ['Cura por segundo', 'healing', number], ['Velocidade de andar', 'walk', value => number(value) + '×'],
     ['Bônus de moedas', 'coins', value => percent(value - 1)]
@@ -87,7 +87,7 @@ function skillsPanel(account) {
     view.build = build.value;
     output.replaceChildren();
     status.textContent = !lineup.length ? 'Conecte a conta para carregar a party.' :
-      view.build === 'hunt-damage' ? 'A comparação combina DPS da party, velocidade de andar e moedas com o mesmo peso.' :
+      view.build === 'hunt-damage' ? 'A comparação combina DPS com o bônus de dano em área, velocidade de andar e moedas.' :
       view.build.endsWith('defense') ? 'A resistência considera a vida, a redução de dano e a cura da party durante o combate.' :
       'A simulação busca o maior DPS da party contra o boss.';
     simulate.disabled = !lineup.length;

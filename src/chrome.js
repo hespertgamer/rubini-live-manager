@@ -169,7 +169,9 @@ export function pageCommand(socketUrl, method, params = {}) {
 async function launch(profile, debug, browser) {
   await mkdir(profile, { recursive: true });
   const executable = await findBrowser(browser);
-  const args = [`--user-data-dir=${profile}`, '--no-first-run', '--no-default-browser-check'];
+  const args = [`--user-data-dir=${profile}`, '--no-first-run', '--no-default-browser-check',
+    '--disable-background-timer-throttling', '--disable-backgrounding-occluded-windows',
+    '--disable-renderer-backgrounding'];
   if (debug) args.push('--remote-debugging-port=0', '--remote-debugging-address=127.0.0.1');
   args.push('--restore-last-session', GAME_URL);
   await new Promise((resolve, reject) => {
