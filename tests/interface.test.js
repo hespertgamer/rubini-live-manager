@@ -126,6 +126,7 @@ test('interface alterna contas e seções sem reconstruir controles a cada atual
   assert.deepEqual(byClass('hunt-rate').map(row => row.children[1].children[1].children[0].textContent),
     ['Episódio 7 · Fase 6', 'Episódio 5 · Fase 1', 'Episódio 2 · Fase 2']);
   accounts[0].identity.improvement = { remaining: 9 };
+  accounts[0].owlEnabled = true;
   accounts[0].identity.owl = { available: true, seconds: 10500, price: 56000 };
   await vm.runInContext('refresh()', context);
   assert.match(indicator.lastElementChild.textContent, /2h 55min · Compra automática · 56.000 moedas/);
@@ -315,7 +316,7 @@ test('interface alterna contas e seções sem reconstruir controles a cada atual
   const skills = nodes.get('#accounts').children[0].children.find(item => item.className === 'workspace-content').children[0];
   assert.equal(skills.children[1].children.length, 1);
   const build = skills.children[1].lastElementChild.lastElementChild;
-  assert.deepEqual(build.children.map(option => option.textContent), ['Boss – Dano', 'Boss – Defesa', 'Hunt – Dano', 'Hunt – Defesa']);
+  assert.deepEqual(build.children.map(option => option.textContent), ['Boss – Dano', 'Boss – Defesa', 'Hunt – Dano', 'Hunt – Defesa', 'Sustain']);
   assert.equal(build.value, 'boss-damage');
   const loot = vm.runInContext('lootPanel(currentAccount)', context);
   await new Promise(setImmediate);

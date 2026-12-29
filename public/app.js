@@ -644,13 +644,13 @@ function huntIndicator() {
     if (!blessing) return '';
     const minutes = Math.ceil(blessing.seconds / 60);
     const remaining = minutes > 0 ? Math.floor(minutes / 60) + 'h ' + minutes % 60 + 'min' : 'Inativa';
-    const status = a.huntMode === 'bag' ? 'Compras pausadas em Por Bag'
+    const status = !a.owlEnabled ? 'Compra automática desativada' : a.huntMode === 'bag' ? 'Compras pausadas em Por Bag'
       : a.owl?.pending ? 'Comprando'
       : blessing.reason === 'sem_moedas' ? 'Saldo insuficiente'
       : blessing.reason === 'fechada' ? 'Loja bloqueada'
       : blessing.available ? 'Compra automática' : 'Aguardando próxima renovação';
     return 'Bênção da Coruja · ' + remaining + ' · ' + status +
-      (blessing.available && a.huntMode !== 'bag' ? ' · ' + huntNumber.format(blessing.price) + ' moedas' : '');
+      (a.owlEnabled && blessing.available && a.huntMode !== 'bag' ? ' · ' + huntNumber.format(blessing.price) + ' moedas' : '');
   });
   panel.append(owl);
   return panel;
@@ -1374,6 +1374,8 @@ function renderWorkspace() {
     settings.append(furySetting(account),
       setting(account, 'Entrar automaticamente na raid', 'raidEnabled', a => a.raidEnabled
         ? a.raidStatus || 'Aguardando conexão com o jogo.' : 'Entra quando o jogo abre a chamada da raid.'),
+      setting(account, 'Comprar Bênção da Coruja automaticamente', 'owlEnabled',
+        'Renova a bênção com moedas quando disponível. Compras pausadas em Por Bag.'),
       bagSetting(account), eventSetting(account), streamChestSetting(account),
       setting(account, 'Responder à palavra da live', 'liveWordEnabled', a => a.liveWordEnabled
         ? a.liveWord || 'Aguardando transmissão e jogo.' : 'Lê a palavra na Twitch e envia uma vez por rodada.'),

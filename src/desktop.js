@@ -113,7 +113,7 @@ if (!app.requestSingleInstanceLock()) {
           if (changingUpgrade || ['raidEnabled', 'furyEnabled', 'furyMode', 'tierEnabled', 'tierSelections', 'resetTierAttempts'].some(key => key in body))
             await monitor.syncGame(id, body.resetTierAttempts === true);
           await monitor.logAction(id, 'settings', 'ok', { fields: Object.keys(body).filter(k =>
-            ['furyEnabled', 'furyMode', 'inventoryMode', 'inventoryRules', 'bagThreshold', 'bagFillPercent', 'huntMode', 'upgrade', 'bestiaryEnabled', 'eventsEnabled', 'streamChestEnabled',
+            ['furyEnabled', 'owlEnabled', 'furyMode', 'inventoryMode', 'inventoryRules', 'bagThreshold', 'bagFillPercent', 'huntMode', 'upgrade', 'bestiaryEnabled', 'eventsEnabled', 'streamChestEnabled',
               'raidEnabled', 'liveWordEnabled', 'tierEnabled', 'tierSelections', 'recoveryEnabled', 'resetTierAttempts'].includes(k)) });
           if (previous !== inventoryMode(store.get(id))) monitor.resetBags(id);
           if (changingHunt) {

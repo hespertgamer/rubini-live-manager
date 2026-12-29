@@ -1,4 +1,9 @@
-export const skillBuilds = ['boss-damage', 'boss-defense', 'hunt-damage', 'hunt-defense'];
+export const skillBuilds = ['boss-damage', 'boss-defense', 'hunt-damage', 'hunt-defense', 'sustain'];
+const sustain = {
+  Knight: { muralha: 8, lamina: 6, furia: 0 },
+  Druid: { cura: 8, terra: 0, companheiro: 6 },
+  Sorcerer: { fogo: 0, energia: 6, gelo: 8 }
+};
 
 function partySignature(state, names, includeTrees = true) {
   return JSON.stringify([state.legacy, names.map(name => {
@@ -32,9 +37,12 @@ export async function simulateSkills(game, motor, { build, automatic = false, va
   const { N, v, config } = game;
   const state = JSON.parse(JSON.stringify(game.e));
   const lineup = [...v.em_campo];
-  const bench = automatic ? [] : Object.keys(state.herois).filter(hero => !lineup.includes(hero) && state.herois[hero].usada);
+  const fixed = build === 'sustain';
+  const bench = automatic || fixed ? [] : Object.keys(state.herois).filter(hero => !lineup.includes(hero) && state.herois[hero].usada);
   const signature = partySignature(state, [...lineup, ...bench]);
   if (!skillBuilds.includes(build)) throw new Error('Escolha uma build válida.');
+  if (fixed && (lineup.length !== 3 || !Object.keys(sustain).every(hero => lineup.includes(hero))))
+    throw new Error('A build Sustain exige Knight, Druid e Sorcerer na party.');
   const trees = {};
   for (const hero of [...lineup, ...bench]) {
     const branches = N.arvore.nos[hero];
@@ -47,7 +55,10 @@ export async function simulateSkills(game, motor, { build, automatic = false, va
       name, nodes: nodes.map(node => ({ name: node.nome, effects: node.efeitos ||
         (lineup.length > 1 ? node.em_grupo : node.sozinho) || {} }))
     }));
-    trees[hero] = { hero, points, current, rows, choices: allocations(branches, points) };
+    if (fixed && (points !== 14 || rows.length !== Object.keys(sustain[hero]).length ||
+        rows.some(({ name, nodes }) => !Object.hasOwn(sustain[hero], name) || sustain[hero][name] > nodes.length)))
+      throw new Error('A build Sustain exige 14 pontos e os três ramos originais de cada herói.');
+    trees[hero] = { hero, points, current, rows, choices: fixed ? [sustain[hero]] : allocations(branches, points) };
   }
   const phase = state.fase.atual;
   const frenzy = state.frenesi / N.frenesi.maximo;
@@ -75,7 +86,8 @@ export async function simulateSkills(game, motor, { build, automatic = false, va
       dps: dps(time), area: Number.isFinite(time.area) ? time.area : 0,
       resistance: (time.vida + healing) / time.passa,
       life: time.vida, reduction: 1 - time.passa, healing: time.cura,
-      walk: Math.min(time.andar, N.arvore.teto_de_andar ?? Infinity), coins: 1 + bonus + time.moedas
+      walk: Math.min(time.andar, N.arvore.teto_de_andar ?? Infinity), coins: 1 + bonus + time.moedas,
+      partyCoins: time.moedas, legacyCoins: v.legacy?.soma?.moedas ?? 0
     };
   };
   const before = assess(original);
@@ -90,6 +102,12 @@ export async function simulateSkills(game, motor, { build, automatic = false, va
     const { points, rows, current } = trees[hero];
     return { hero, points, rows, current, target };
   };
+  if (fixed) {
+    const heroes = lineup.map(hero => include(hero, sustain[hero]));
+    for (const { hero, target } of heroes) state.herois[hero].nos = target;
+    return { build, lineup, heroes, before, after: assess(motor.timeDe(N, state)), tested: 1,
+      suggestion: null, signature, bench, phase, perEpisode: N.fases.por_regiao };
+  }
   // Cache each hero's stats once per distribution. The game combines these
   // sheets with the actual group auras, positions and attack speed.
   const options = [];
@@ -235,6 +253,7 @@ async function applySkillPlan(game, request, connected) {
 }
 
 export const skillHelpers = `const skillBuilds = ${JSON.stringify(skillBuilds)};
+  const sustain = ${JSON.stringify(sustain)};
   const partySignature = ${partySignature};
   const allocations = ${allocations};
   const simulateSkills = ${simulateSkills};

@@ -124,6 +124,7 @@ export class AccountStore {
       account.displayName = name;
     }
     if (typeof changes.furyEnabled === 'boolean') account.furyEnabled = changes.furyEnabled;
+    if (typeof changes.owlEnabled === 'boolean') account.owlEnabled = changes.owlEnabled;
     if (typeof changes.raidEnabled === 'boolean') account.raidEnabled = changes.raidEnabled;
     if ('browser' in changes) account.browser = changes.browser;
     if ('furyMode' in changes) account.furyMode = changes.furyMode;

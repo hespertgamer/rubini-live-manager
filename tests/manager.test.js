@@ -105,7 +105,7 @@ test('cadastro persiste contas e preferências', async () => {
 });
 
 test('renova a Coruja até o limite e pausa as compras em Por Bag', async () => {
-  const account = { gameNickname: 'Conta', huntMode: 'bag' };
+  const account = { gameNickname: 'Conta', huntMode: 'bag', owlEnabled: true };
   const owl = { id: 'xp', pode: true, resta_s: 0, preco: 56000 };
   const game = {
     e: { conta: { moedas: 553000 }, bencaos: { xp: 0 } },
@@ -133,6 +133,11 @@ test('renova a Coruja até o limite e pausa as compras em Por Bag', async () => 
   };
   await tick();
   assert.equal(game.e.bencaos.xp, 0);
+  account.huntMode = 'off';
+  account.owlEnabled = false;
+  await tick();
+  assert.equal(game.e.bencaos.xp, 0);
+  account.owlEnabled = true;
   for (const mode of ['off', 'gold', 'bestiary', 'exp']) {
     account.huntMode = mode;
     await tick();
@@ -612,6 +617,72 @@ test('confirma o desmanche de recomendados sem equipá-los', async () => {
     assert.equal((await vm.runInNewContext(bagExpression(action), context)).ok, true);
   assert.deepEqual(clicks, ['abrir-todas', 'skip', 'keep', '[data-k="certeza-sim"]']);
   assert.equal(listeners.length, 0);
+});
+
+test('processa bags em segundo plano com a fila do HUD desatualizada e sem botões', async () => {
+  const commands = [];
+  let animation = false;
+  const game = {
+    v: { bags: { fila: [] }, bolsa: [] },
+    e: { bags: [{ id: 1 }, { id: 2 }], bolsa: [] },
+    cmd(command) {
+      commands.push(command);
+      return { pendente: true, quandoChegar(resolve) {
+        setImmediate(() => {
+          game.e.bags = [];
+          animation = true;
+          resolve({ ok: true });
+        });
+      } };
+    }
+  };
+  const abrir = {
+    agora: () => animation,
+    pula() { animation = false; }
+  };
+  const motor = { visao: (_n, _c, e) => ({ bags: { fila: e.bags }, bolsa: e.bolsa }) };
+  const frame = { src: '/jogo/jogo.html', contentDocument: { hidden: true, querySelector: () => null },
+    contentWindow: { RI: { jogo: game, abrir }, MotorRubiniIdle: motor } };
+  const context = { URL, setTimeout, clearTimeout, location: { origin: 'https://rubini.live', pathname: '/jogos/',
+    href: 'https://rubini.live/jogos/' }, document: { hidden: true, querySelectorAll: () => [frame] } };
+  const run = action => vm.runInNewContext(bagExpression(action), context);
+  const step = nextBagStep({ phase: 'idle' }, await run('inspect'), 2);
+  assert.equal(step.action, 'open');
+  assert.equal((await run(step.action)).skipClicked, true);
+  assert.equal(animation, false);
+  assert.deepEqual(JSON.parse(JSON.stringify(commands)), [{ tipo: 'abrir_bag', todas: true }]);
+});
+
+test('vende e desmancha em segundo plano mesmo com uma bag aguardando espaço', async () => {
+  const items = [{ id: 1, tier: 0, marca: 'a' }, { id: 2, tier: 0, travado: true, marca: 'b' }];
+  const commands = [];
+  const game = {
+    v: { bags: { fila: [{}], bag_esperando: true }, bolsa: items, espaco: { casas: 2, usadas: 2 } },
+    e: { bolsa: items.map(item => ({ ...item })) },
+    cmd(command) {
+      commands.push(command);
+      return { pendente: true, quandoChegar: resolve => setImmediate(() => resolve({ ok: true })) };
+    }
+  };
+  const motor = { previaDaSelecao: (_n, _c, _e, { ids }) => ({ ok: true, ids }) };
+  const frame = { src: '/jogo/jogo.html', contentDocument: { hidden: true, querySelector: () => null },
+    contentWindow: { RI: { jogo: game }, MotorRubiniIdle: motor } };
+  const context = { URL, setTimeout, clearTimeout, location: { origin: 'https://rubini.live', pathname: '/jogos/',
+    href: 'https://rubini.live/jogos/' }, document: { hidden: true, querySelectorAll: () => [frame] } };
+  const run = action => vm.runInNewContext(bagExpression(action), context);
+  const inventory = await run('inspect');
+  for (const mode of ['sell', 'dismantle']) {
+    const step = nextBagStep({ phase: 'idle' }, inventory, 20, mode);
+    assert.equal(step.action, mode);
+    assert.equal((await run(step.action)).ok, true);
+  }
+  assert.deepEqual(JSON.parse(JSON.stringify(commands)), [
+    { tipo: 'vender_lista', ids: [1], marcas: ['a'], perguntou: true },
+    { tipo: 'desmanchar_lista', ids: [1], marcas: ['a'], perguntou: true }
+  ]);
+  assert.equal(nextBagStep({ phase: 'dispose' }, { ...inventory, eligible: 0 }).action, 'wait');
+  game.cmd = () => ({ ok: false, motivo: 'mudou' });
+  assert.equal((await run('sell')).reason, 'mudou');
 });
 
 test('reconhece desmanche simples pendente e ignora confirmação de venda', async () => {

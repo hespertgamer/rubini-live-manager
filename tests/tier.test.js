@@ -186,13 +186,12 @@ test('venda e desmanche aplicam suas listas à inspeção e ao lote de cópias',
   ];
   game.v.bolsa.forEach(copy => { copy.tier = 0; });
   game.e.bolsa = game.v.bolsa.map(copy => ({ ...copy }));
-  const { RI, MotorRubiniIdle: motor } = context.document.querySelectorAll()[0].contentWindow;
+  const { MotorRubiniIdle: motor } = context.document.querySelectorAll()[0].contentWindow;
   const batches = [];
   motor.previaDaSelecao = (_n, _config, _e, { ids }) => ({ ok: true, ids });
-  RI.item.tiraOLote = (_game, selected, dismantle) => {
-    batches.push(Array.from(selected, entry => entry.id));
-    const tipo = dismantle ? 'desmanchar_lista' : 'vender_lista';
-    for (const listener of RI.ouvintesDeComando) listener({ tipo }, { ok: true }, game);
+  game.cmd = ({ ids }) => {
+    batches.push(Array.from(ids));
+    return { ok: true };
   };
   const sell = { allow: [helmet], deny: [boots], tier10: false };
   const dismantle = { allow: [], deny: [helmet], tier10: true };
@@ -229,7 +228,7 @@ test('venda e desmanche aplicam suas listas à inspeção e ao lote de cópias',
 
 test('venda e desmanche excluem qualquer tier positivo e peças com tier não confirmado', async () => {
   const { game, context } = fixture();
-  const { RI, MotorRubiniIdle: motor } = context.document.querySelectorAll()[0].contentWindow;
+  const { MotorRubiniIdle: motor } = context.document.querySelectorAll()[0].contentWindow;
   game.v.bolsa = Array.from({ length: 11 }, (_, tier) => ({ id: 100 + tier, tier, raridade: 'epico' }));
   game.v.bolsa.push({ id: 111, tier: 0 }, { id: 112 }, { id: 113, tier: 0 });
   game.e.bolsa = game.v.bolsa.map(item => ({ ...item }));
@@ -237,10 +236,9 @@ test('venda e desmanche excluem qualquer tier positivo e peças com tier não co
   game.e.bolsa[13].tier = undefined;
   const sent = [];
   motor.previaDaSelecao = (_n, _c, _state, { ids }) => ({ ok: true, ids });
-  RI.item.tiraOLote = (_game, items, dismantle) => {
-    sent.push(Array.from(items, item => item.id));
-    const tipo = dismantle ? 'desmanchar_lista' : 'vender_lista';
-    for (const listener of RI.ouvintesDeComando) listener({ tipo }, { ok: true }, game);
+  game.cmd = ({ ids }) => {
+    sent.push(Array.from(ids));
+    return { ok: true };
   };
   const run = action => vm.runInNewContext(bagExpression(action, [], { allow: [], deny: [], tier10: true }), context);
   assert.equal((await run('inspect')).eligible, 1);
@@ -306,7 +304,7 @@ test('protege a peça da hunt antes de o ciclo reservar o espaço do personagem'
 
 test('protege 3 slots e só libera a cópia de 2 slots quando há outra superior do mesmo modelo', async () => {
   const { game, context } = fixture();
-  const { RI, MotorRubiniIdle: motor } = context.document.querySelectorAll()[0].contentWindow;
+  const { MotorRubiniIdle: motor } = context.document.querySelectorAll()[0].contentWindow;
   const copy = (id, forca, slots = 2, raridade = 'epico', base = 'falcon-greaves') =>
     ({ id, forca, slots, raridade, base, tier: 0 });
   const load = items => {
@@ -315,10 +313,9 @@ test('protege 3 slots e só libera a cópia de 2 slots quando há outra superior
   };
   const batches = [];
   motor.previaDaSelecao = (_n, _c, _state, { ids }) => ({ ok: true, ids });
-  RI.item.tiraOLote = (_game, items, dismantle) => {
-    batches.push(Array.from(items, item => item.id));
-    for (const listener of RI.ouvintesDeComando)
-      listener({ tipo: dismantle ? 'desmanchar_lista' : 'vender_lista' }, { ok: true }, game);
+  game.cmd = ({ ids }) => {
+    batches.push(Array.from(ids));
+    return { ok: true };
   };
   const run = action => vm.runInNewContext(bagExpression(action), context);
   const first = copy(1, 10);

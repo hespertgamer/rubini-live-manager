@@ -42,14 +42,16 @@ export async function bagOperation(operation, rules = null, gradeOf = itemGrade,
     catch { return false; }
   });
   const win = frame?.contentWindow, ri = win?.RI, game = ri?.jogo, motor = win?.MotorRubiniIdle, doc = frame?.contentDocument;
-  if (!game?.v || !game.e || !doc || !ri?.item?.tiraOLote || !Array.isArray(ri.ouvintesDeComando))
+  const direct = typeof game?.cmd === 'function';
+  if (!game?.v || !game.e || !doc || (!direct && (!ri?.item?.tiraOLote || !Array.isArray(ri.ouvintesDeComando))))
     return { ok: false, reason: 'Inventário ainda indisponível.' };
-  const queue = game.v.bags?.fila, items = game.v.bolsa;
+  // The hidden game advances its state without refreshing the HUD on each tick.
+  const stale = (Array.isArray(game.e.bags) && game.e.bags.length !== game.v.bags?.fila?.length) ||
+    (Array.isArray(game.e.bolsa) && game.e.bolsa.length !== game.v.bolsa?.length);
+  const refreshed = stale && typeof motor?.visao === 'function' ? motor.visao(game.N, game.config, game.e) : null;
+  const view = refreshed ?? game.v;
+  const queue = view.bags?.fila, items = view.bolsa;
   if (!Array.isArray(queue) || !Array.isArray(items)) return { ok: false, reason: 'Bolsa ainda carregando.' };
-  const currentItems = () => {
-    if (!Array.isArray(game.v?.bolsa)) throw new Error('Bolsa indisponível.');
-    return game.v.bolsa;
-  };
   function eligible() {
     // Only copies confirmed as tier zero in both game snapshots may be removed.
     if (!Array.isArray(game.e.bolsa)) return [];
@@ -66,7 +68,7 @@ export async function bagOperation(operation, rules = null, gradeOf = itemGrade,
     const strongest = new Map();
     const candidates = [];
     const twoSlots = [];
-    for (const item of currentItems()) {
+    for (const item of refreshed?.bolsa ?? game.v.bolsa) {
       const copy = raw.get(item?.id);
       if (!copy || item.tier !== 0 || copy.tier !== 0 || item.slots !== copy.slots) continue;
       const grade = ranks.get(gradeOf(item));
@@ -132,32 +134,34 @@ export async function bagOperation(operation, rules = null, gradeOf = itemGrade,
     return (title === translated || english || portuguese) ? button : null;
   }
   const pendingDismantle = !!disposalConfirmation();
-  const cascadeSummary = doc.querySelector('[data-k="v10-vestir"], [data-k="v10-guardar"]');
+  const hasSummary = () => !!(game.ui?.achado || doc.querySelector('[data-k="v10-vestir"], [data-k="v10-guardar"]'));
+  const summaryOpen = hasSummary();
   const skipButton = doc.querySelector('[data-k="abrir-pular"]');
-  const canSkip = !!(skipButton && !skipButton.disabled && skipButton.isConnected !== false);
-  const opening = canSkip || !!(ri.abrir?.agora?.() && !cascadeSummary && !game.ui?.achado);
-  const busy = !!(game.parado || game.v.bags?.bag_esperando || ri.abrir?.esperando?.() ||
-    (ri.abrir?.agora?.() && !game.ui?.achado && !cascadeSummary) ||
-    doc.querySelector('.certeza-fundo'));
-  const space = game.v.espaco;
+  const waiting = !!ri.abrir?.esperando?.();
+  const opening = !!(ri.abrir?.agora?.() && !summaryOpen);
+  const canSkip = !waiting && !summaryOpen && !!((opening && typeof ri.abrir?.pula === 'function') ||
+    (skipButton && !skipButton.disabled && skipButton.isConnected !== false));
+  // A bag waiting for free space blocks opening, but selling can free that space.
+  const blocked = !!view.bags.bag_esperando;
+  const busy = !!(game.parado || waiting || opening || doc.querySelector('.certeza-fundo'));
+  const space = view.espaco;
   const capacity = space && !space.sem_limite && Number.isSafeInteger(space.casas) && space.casas > 0
     ? space.casas : space && !space.sem_limite && Number.isSafeInteger(space.colunas) &&
       Number.isSafeInteger(space.linhas) && space.colunas > 0 && space.linhas > 0
       ? space.colunas * space.linhas : null;
   if (operation === 'inspect') return { ok: true, count: queue.length, firstBagId: queue[0]?.id,
-    items: Number.isSafeInteger(space?.usadas) ? space.usadas : items.length, full: game.v.bags.cheia,
+    items: Number.isSafeInteger(space?.usadas) ? space.usadas : items.length, full: view.bags.cheia, blocked,
     capacity,
-    eligible: eligible().length, summaryOpen: !!(cascadeSummary || game.ui?.achado),
-    busy, pendingDismantle, canSkip, opening };
+    eligible: eligible().length, summaryOpen,
+    busy, pendingDismantle, canSkip, opening: opening || canSkip };
   if (game.parado) return { ok: false, reason: 'O jogo está pausado.' };
   if (operation === 'skip') {
     if (canSkip) {
-      skipButton.click();
-      return { ok: true, keepClicked: await saveAfterSkip() };
+      return { ok: true, keepClicked: await skipAnimation() };
     }
     return { ok: !opening, reason: opening ? 'Aguardando controle de pular.' : null };
   }
-  if (busy && operation === 'open') return { ok: true, waitingForBatch: true };
+  if ((busy || blocked) && operation === 'open') return { ok: true, waitingForBatch: true };
   if (busy) return { ok: false, reason: 'O jogo está ocupado.' };
   const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
   async function clickSave(button) {
@@ -191,11 +195,22 @@ export async function bagOperation(operation, rules = null, gradeOf = itemGrade,
     });
     return clickSave(button);
   }
+  async function skipAnimation() {
+    if (ri.abrir?.agora?.() && typeof ri.abrir.pula === 'function') {
+      ri.abrir.pula();
+      return closeSummary();
+    }
+    skipButton.click();
+    return saveAfterSkip();
+  }
   async function closeSummary() {
-    const save = doc.querySelector('[data-k="v10-guardar"]');
-    if (await clickSave(save)) return;
-    if (ri.abrir?.agora?.()) ri.abrir.guarda?.();
-    if (game.ui?.achado && typeof game.fechaAchado === 'function') game.fechaAchado();
+    const saved = ri.abrir?.agora?.() && ri.abrir.guarda?.();
+    if (!saved && await clickSave(doc.querySelector('[data-k="v10-guardar"]'))) return true;
+    if (game.ui?.achado && typeof game.fechaAchado === 'function') {
+      game.fechaAchado();
+      return true;
+    }
+    return !!saved;
   }
   async function control(key) {
     for (let attempt = 0; attempt < 12; attempt++) {
@@ -206,7 +221,16 @@ export async function bagOperation(operation, rules = null, gradeOf = itemGrade,
     return null;
   }
 
-  // Observe the actual game command, including its server acknowledgement.
+  // The game returns either a completed command or a server acknowledgement callback.
+  function waitForResult(result) {
+    if (!result?.pendente) return result;
+    if (typeof result.quandoChegar !== 'function') throw new Error('Resposta do servidor incerta.');
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error('Resposta do servidor incerta.')), 25000);
+      result.quandoChegar(value => { clearTimeout(timer); resolve(value); });
+    });
+  }
+  // Older clients expose only the controls and the command listener.
   function observe(type, trigger) {
     return new Promise((resolve, reject) => {
       const listeners = ri.ouvintesDeComando;
@@ -244,14 +268,22 @@ export async function bagOperation(operation, rules = null, gradeOf = itemGrade,
   } else if (operation === 'open') {
     if (!queue.length) return { ok: true, waitingForBatch: true };
     await closeSummary();
-    const key = 'abrir-todas';
-    if (!doc.querySelector('[data-k="' + key + '"]')) ri.janelas?.abre?.('bolsa', true);
-    const button = await control(key);
-    if (!button && game.v.bags.fila.length < 2)
-      return { ok: true, waitingForBatch: true };
-    if (!button) return { ok: true, waitingForBatch: true };
-    result = await observe('abrir_bag', () => { button.click(); return true; });
+    if (direct) {
+      result = await waitForResult(game.cmd({ tipo: 'abrir_bag', todas: true }));
+    } else {
+      const key = 'abrir-todas';
+      if (!doc.querySelector('[data-k="' + key + '"]')) ri.janelas?.abre?.('bolsa', true);
+      const button = await control(key);
+      if (!button) return { ok: true, waitingForBatch: true };
+      result = await observe('abrir_bag', () => { button.click(); return true; });
+    }
     if (result?.ok) {
+      if (direct) {
+        const skipClicked = !!(ri.abrir?.agora?.() && !ri.abrir.esperando?.() &&
+          typeof ri.abrir.pula === 'function' && !hasSummary());
+        if (skipClicked) ri.abrir.pula();
+        return { ok: true, skipClicked, keepClicked: await closeSummary() };
+      }
       // The game renders Skip asynchronously after acknowledging the batch.
       const skip = await control('abrir-pular');
       if (skip) skip.click();
@@ -262,18 +294,24 @@ export async function bagOperation(operation, rules = null, gradeOf = itemGrade,
     await closeSummary();
     const selected = eligible().slice(0, 120);
     if (!selected.length) return { ok: true, skipped: true };
+    const ids = selected.map(i => i.id), marcas = selected.map(i => i.marca);
     const preview = motor.previaDaSelecao(game.N, game.config, game.e, {
-      como: selling ? 'vender' : 'desmanchar', ids: selected.map(i => i.id), marcas: selected.map(i => i.marca)
+      como: selling ? 'vender' : 'desmanchar', ids, marcas
     });
     if (!preview?.ok || !Array.isArray(preview.ids) || preview.ids.length !== selected.length ||
         selected.some(item => !preview.ids.includes(item.id)))
       return { ok: false, reason: 'A prévia do jogo não corresponde aos itens selecionados.' };
     if (!stillEligible(selected)) return { ok: true, skipped: true };
-    result = await observe(selling ? 'vender_lista' : 'desmanchar_lista', async () => {
-      ri.item.tiraOLote(game, selected, !selling, 0);
-      const dialog = doc.querySelector('.certeza-fundo');
-      return dialog ? await confirmOwnDialog(selected, operation) : true;
-    });
+    const tipo = selling ? 'vender_lista' : 'desmanchar_lista';
+    if (direct) {
+      result = await waitForResult(game.cmd({ tipo, ids, marcas, perguntou: true }, true));
+    } else {
+      result = await observe(tipo, async () => {
+        ri.item.tiraOLote(game, selected, !selling, 0);
+        const dialog = doc.querySelector('.certeza-fundo');
+        return dialog ? await confirmOwnDialog(selected, operation) : true;
+      });
+    }
   } else return { ok: false, reason: 'Operação inválida.' };
   return { ok: !!result?.ok, reason: result?.motivo || (result?.ok ? null : 'Operação recusada.') };
 }
@@ -319,6 +357,8 @@ export function nextBagStep(cycle, inventory, threshold = DEFAULT_BAG_THRESHOLD,
     : { action: 'dismantle', status: 'Desmontando itens elegíveis da bolsa.' };
   const reachedFill = Number.isSafeInteger(inventory.capacity) && inventory.capacity > 0 &&
     inventory.items * 100 >= inventory.capacity * fillPercent;
+  if (inventory.blocked && !(reachedFill && inventory.eligible))
+    return { action: 'wait', status: 'Aguardando espaço na bolsa para abrir as bags.' };
   if (cycle.phase === 'idle') {
     if (reachedFill && inventory.eligible) return dispose;
     if (inventory.count < threshold && !(upgrade && inventory.full && inventory.count > 0))

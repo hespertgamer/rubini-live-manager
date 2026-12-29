@@ -315,7 +315,7 @@ export class FuryMonitor {
   resetBags(id) { this.bagCycles.delete(id); }
   async runOwl(id, page, state, evaluate = evaluatePage) {
     const account = this.store.get(id);
-    if (huntMode(account) === 'bag' || !state.identity?.owl?.available || state.owl?.pending) return;
+    if (account.owlEnabled !== true || huntMode(account) === 'bag' || !state.identity?.owl?.available || state.owl?.pending) return;
     const nickname = account.gameNickname || state.identity.nickname;
     state.owl = { pending: true };
     try {

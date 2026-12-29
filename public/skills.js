@@ -1,7 +1,8 @@
 const skillViews = new Map();
 const skillProfiles = {
   'boss-damage': 'Boss – Dano', 'boss-defense': 'Boss – Defesa',
-  'hunt-damage': 'Hunt – Dano', 'hunt-defense': 'Hunt – Defesa'
+  'hunt-damage': 'Hunt – Dano', 'hunt-defense': 'Hunt – Defesa',
+  sustain: 'Sustain'
 };
 const skillEffects = {
   dano: 'Dano', defesa: 'Defesa', grupo_dano: 'Dano do grupo', grupo_defesa: 'Defesa do grupo',
@@ -52,7 +53,9 @@ function skillComparison(result, labels = ['Atual', 'Simulado']) {
     ['DPS total', 'dps', number], ['Bônus de dano em área', 'area', percent], ['Resistência estimada', 'resistance', number],
     ['Vida', 'life', number], ['Redução de dano', 'reduction', percent],
     ['Cura por segundo', 'healing', number], ['Velocidade de andar', 'walk', value => number(value) + '×'],
-    ['Bônus de moedas', 'coins', value => percent(value - 1)]
+    ['Bônus de moedas da party', 'partyCoins', percent],
+    ['Bônus de moedas do Legacy', 'legacyCoins', percent],
+    ['Bônus de moedas total', 'coins', value => percent(value - 1)]
   ];
   for (const [label, key, format] of rows) {
     const row = el('tr');
@@ -87,6 +90,7 @@ function skillsPanel(account) {
     view.build = build.value;
     output.replaceChildren();
     status.textContent = !lineup.length ? 'Conecte a conta para carregar a party.' :
+      view.build === 'sustain' ? 'Distribuição fixa de defesa e cura para Knight, Druid e Sorcerer com 14 pontos cada.' :
       view.build === 'hunt-damage' ? 'A comparação combina DPS com o bônus de dano em área, velocidade de andar e moedas.' :
       view.build.endsWith('defense') ? 'A resistência considera a vida, a redução de dano e a cura da party durante o combate.' :
       'A simulação busca o maior DPS da party contra o boss.';
@@ -106,9 +110,9 @@ function skillsPanel(account) {
       item.current[branch.name] === item.target[branch.name]));
     const points = result.heroes.reduce((sum, item) => sum + item.points, 0);
     summary.append(el('strong', points + ' pontos · ' + result.lineup.join(' · ')),
-      el('span', legacyNumber.format(result.tested) + ' distribuições avaliadas'), apply);
+      el('span', result.build === 'sustain' ? skillProfiles[result.build] : legacyNumber.format(result.tested) + ' distribuições avaliadas'), apply);
     output.replaceChildren(summary, el('p', phaseLabel(result.phase, result.perEpisode)), skillComparison(result));
-    if (apply.disabled) status.textContent = 'A party já usa a melhor distribuição para esta build.';
+    if (apply.disabled) status.textContent = 'A party já usa esta distribuição.';
     async function confirm(swap) {
       const suggestion = result.suggestion;
       const selected = swap ? suggestion.heroes : result.heroes;
@@ -160,7 +164,7 @@ function skillsPanel(account) {
     const selection = { action: 'simulate', build: build.value };
     simulate.disabled = true;
     output.replaceChildren();
-    status.textContent = 'Comparando distribuições da party…';
+    status.textContent = selection.build === 'sustain' ? 'Simulando Sustain…' : 'Comparando distribuições da party…';
     try {
       const result = await api(route, selection);
       if (selection.build !== build.value || result.lineup.join() !== lineup.join()) return;
