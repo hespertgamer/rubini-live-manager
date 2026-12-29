@@ -61,7 +61,11 @@ export class HuntMonitor {
       if (!['exp', 'gold', 'bag'].includes(mode) || !page) return;
       const nickname = account.gameNickname || state.identity?.nickname;
       if (!nickname) return;
-      if (state.hunt?.nickname === nickname && state.hunt.nextAt > this.now()) return;
+      const previous = state.hunt;
+      const projection = state.identity?.hunts;
+      const sameBoosts = !projection || (previous?.berserk === projection.berserk &&
+        previous?.furyDuration === projection.fury?.duration && previous?.furyCooldown === projection.fury?.cooldown);
+      if (previous?.nickname === nickname && previous.nextAt > this.now() && sameBoosts) return;
       const result = await this.evaluate(page, bestiaryExpression('hunt', { nickname, mode }),
         { awaitPromise: true, timeout: 15000 });
       if (!result?.ok) {
@@ -70,7 +74,8 @@ export class HuntMonitor {
       }
       const { best, perEpisode } = result;
       state.hunt = { mode, nickname, nextAt: this.now() + HUNT_INTERVAL_MS, phase: best.phase, perEpisode,
-        rate: best.rate };
+        rate: best.rate, berserk: result.berserk, furyDuration: result.fury?.duration,
+        furyCooldown: result.fury?.cooldown };
       if (result.changed)
         await this.onAction(id, 'hunt_' + mode, 'ok', { phase: best.phase, perEpisode });
     } catch (error) {

@@ -2,6 +2,124 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { bestHunts } from '../src/hunt-rates.js';
 
+test('calcula o ritmo recente e a média cumulativa, incluindo tempo sem ganhos', () => {
+  const game = {
+    N: { fases: { por_regiao: 1 }, frenesi: { maximo: 100 } },
+    e: { fase: { atual: 1, maxima: 2 }, frenesi: 0, conta: { moedas_ganhas: 0 },
+      contadores: { tempo_de_jogo_s: 0, fases_vencidas: 0 } },
+    v: { fase: { atual: 1 }, time: {}, em_campo: ['Knight'],
+      herois: { Knight: { level: 1, xp: 0, xp_do_level: 100000 } },
+      ritmo: { xp: 1, moedas: 1, bags: 1, bonus_de_xp: 0, bonus_de_moedas: 0 } }
+  };
+  const ri = { ouvintesDeEvento: [] };
+  const motor = { ritmoDaFase: () => ({ xp: 1, moedas: 1, bags: 1 }) };
+  const read = () => bestHunts(game, motor, ri, game.e.contadores.tempo_de_jogo_s * 1000);
+  read();
+  for (let second = 1; second <= 125; second++) {
+    game.e.contadores.tempo_de_jogo_s = second;
+    game.v.herois.Knight.xp += second <= 10 ? 10 : 20;
+    game.e.conta.moedas_ganhas += 5;
+    if (second % 10 === 0) ri.ouvintesDeEvento[0]({ tipo: 'bag' }, false, game);
+    const result = read();
+    if (second === 10) assert.equal(result.session.average.exp, 600);
+    if (second === 11) assert.equal(result.exp.instantRate, 7200 / 11);
+  }
+  const result = read();
+  assert.equal(result.session.average.exp, 1152);
+  assert.equal(result.session.average.gold, 300);
+  assert.equal(result.exp.instantRate, 1200);
+  for (let second = 126; second <= 185; second++) {
+    game.e.contadores.tempo_de_jogo_s = second;
+    read();
+  }
+  assert.equal(read().exp.instantRate, 0);
+  assert.ok(read().session.average.exp < result.session.average.exp);
+  game.e.fase.atual = game.v.fase.atual = 2;
+  const reset = read();
+  assert.equal(reset.session.seconds, 0);
+  assert.equal(reset.session.average, null);
+  assert.equal(reset.exp.instantRate, undefined);
+});
+
+test('recupera uma sessão de coleta criada antes da janela móvel', () => {
+  const game = { N: { fases: { por_regiao: 1 }, frenesi: { maximo: 100 } },
+    e: { fase: { atual: 1, maxima: 1 }, frenesi: 0, conta: { moedas_ganhas: 0 },
+      contadores: { tempo_de_jogo_s: 0, fases_vencidas: 0 } },
+    v: { fase: { atual: 1 }, time: {}, em_campo: ['Knight'],
+      herois: { Knight: { level: 1, xp: 0, xp_do_level: 1000 } },
+      ritmo: { xp: 1, moedas: 1, bags: 1, bonus_de_xp: 0, bonus_de_moedas: 0 } } };
+  const ri = { ouvintesDeEvento: [] };
+  const motor = { ritmoDaFase: () => ({ xp: 1, moedas: 1, bags: 1 }) };
+  bestHunts(game, motor, ri, 1000);
+  const session = globalThis.__rubiniHuntObservation.session;
+  delete session.recent;
+  delete session.startedAt;
+  delete session.clears;
+  delete session.deaths;
+  game.e.contadores.tempo_de_jogo_s = 1;
+  game.v.herois.Knight.xp = 10;
+  const result = bestHunts(game, motor, ri, 2000);
+  assert.equal(result.exp.instantRate, 600);
+  assert.equal(result.session.average.exp, 600);
+  const observer = globalThis.__rubiniHuntObservation;
+  assert.equal(observer.listenerVersion, 2);
+  const originalNow = Date.now;
+  try {
+    let time = 3000;
+    Date.now = () => time;
+    observer.listener({ tipo: 'fase_vencida', fase: 1 }, false, game);
+    time = 7000;
+    observer.listener({ tipo: 'fase_vencida', fase: 1 }, false, game);
+    game.e.contadores.tempo_de_jogo_s = 6;
+    game.e.contadores.fases_vencidas = 2;
+    const afterClear = bestHunts(game, motor, ri, 7000);
+    assert.equal(afterClear.session.average.clearSeconds, 4);
+    assert.equal(afterClear.session.average.clearEstimated, false);
+  } finally {
+    Date.now = originalNow;
+  }
+});
+
+test('projeta o ciclo da Fúria com Berserk em todas as fases', () => {
+  const game = {
+    N: { fases: { por_regiao: 1 }, frenesi: { maximo: 100, multiplicador_cheia: 2 },
+      arvore: { teto_de_velocidade: 3 } },
+    e: { fase: { atual: 1, maxima: 2 }, frenesi: 100 },
+    v: { fase: { atual: 1 }, time: { dano: 100, velocidade: 2, dano_com_frenesi: 0.2 },
+      frenesi: { fracao: 1, multiplicador: 2, ligado: true },
+      golpe: { dura_s: 10, espera_total_s: 40, ativo_s: 0, espera_s: 4, x: 2 },
+      ritmo: { xp: 150, moedas: 80, bags: 1, bruto: { xp: 100, moedas: 40 } } }
+  };
+  const motor = { ritmoDaFase(_n, _team, phase, frenzy, fury) {
+    assert.equal(frenzy, 1);
+    if (fury === 1) {
+      assert.equal(phase, 1);
+      return { xp: 200, moedas: 75, bags: 3 };
+    }
+    assert.equal(fury, 0.25);
+    return { xp: 120 * phase, moedas: 50 * phase, bags: 2 * phase };
+  } };
+  const result = bestHunts(game, motor);
+  assert.deepEqual(result.fury, { duration: 10, cooldown: 30 });
+  assert.equal(result.dps, 450);
+  assert.deepEqual([result.exp, result.gold, result.bag].map(m => [m.currentRate, m.rate]),
+    [[180, 360], [100, 200], [2, 4]]);
+  assert.equal(result.exp.combinedRate, undefined);
+
+  game.v.golpe.ativo_s = 8;
+  const ri = { campeao: { berserk: () => ({ ligado: true, estreito: '2x 59:00', minimo: '59:00' }) } };
+  const overlap = bestHunts(game, motor, ri);
+  assert.equal(overlap.berserkRemaining, '59:00');
+  assert.equal(overlap.fury.remaining, 8);
+  assert.equal(overlap.fury.dps, 720);
+  assert.equal(overlap.dps, result.dps);
+  assert.deepEqual([overlap.exp, overlap.gold, overlap.bag].map(m => m.combinedRate), [300, 150, 3]);
+  assert.deepEqual(overlap.exp.top, result.exp.top);
+
+  game.v.golpe.ativo_s = 0;
+  assert.equal(bestHunts(game, motor, ri).exp.combinedRate, undefined);
+});
+
 test('limita o power a 33% acima do grupo e seleciona um resultado por episódio', () => {
   const game = {
     N: { fases: { por_regiao: 2 }, frenesi: { maximo: 10 } },
@@ -78,6 +196,12 @@ test('mede a XP por herói na virada de nível e exclui fases com risco de derro
   assert.equal(result.exp.currentRate, 900);
   assert.equal(result.gold.currentRate, 300);
   assert.equal(result.bag.currentRate, 2);
+  game.v.golpe = { dura_s: 13, espera_total_s: 82, x: 2 };
+  const projected = read(60);
+  assert.equal(projected.gold.currentRate, 20);
+  assert.equal(projected.gold.measuredRate, 300);
+  assert.equal(projected.exp.measuredRate, 900);
+  assert.equal(projected.bag.measuredRate, 2);
   assert.equal(result.safe, true);
   assert.equal(ri.ouvintesDeEvento.length, 1);
   for (const mode of ['exp', 'gold', 'bag']) {
@@ -87,6 +211,6 @@ test('mede a XP por herói na virada de nível e exclui fases com risco de derro
   game.e.contadores.tempo_de_jogo_s += 10;
   assert.equal(read(70).safe, false);
   game.v.frenesi.multiplicador = 1;
-  assert.equal(read(80).seconds, 0);
+  assert.equal(read(80).seconds, 70);
   assert.equal(read(80).heroes, undefined);
 });

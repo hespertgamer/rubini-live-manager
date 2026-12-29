@@ -1,4 +1,4 @@
-import { app, BrowserWindow, ipcMain } from 'electron';
+import { app, BrowserWindow, ipcMain, screen } from 'electron';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Worker } from 'node:worker_threads';
@@ -130,7 +130,9 @@ if (!app.requestSingleInstanceLock()) {
       }
       return { ok: true };
     });
-    window = new BrowserWindow({ width: 1180, height: 820, minWidth: 600, minHeight: 450,
+    const { width, height } = screen.getPrimaryDisplay().workAreaSize;
+    window = new BrowserWindow({ width: Math.min(1400, width), height: Math.min(900, height), minWidth: 600, minHeight: 450,
+      show: false, autoHideMenuBar: true,
       icon: path.join(root, 'public/assets/rubini-icon.png'),
       title: 'Rubini Live Manager', backgroundColor: '#11131a',
       webPreferences: { preload: path.join(root, 'src/preload.cjs'), contextIsolation: true,
@@ -144,6 +146,7 @@ if (!app.requestSingleInstanceLock()) {
     window.webContents.on('will-navigate', (event) => event.preventDefault());
     registerUpdater(window);
     await window.loadFile(path.join(root, 'public/index.html'));
+    window.show();
     monitor.start();
     liveWord.start();
     if (process.argv.includes('--open-first') && store.accounts[0])

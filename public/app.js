@@ -101,7 +101,9 @@ function setting(account, title, key, description, warning = false) {
     try { await api('accounts/' + account.id + '/update', { [key]: check.checked }); }
     catch (error) { check.checked = !check.checked; throw error; }
   });
-  label.append(check, document.createTextNode(title));
+  const state = el('span', '', 'setting-state');
+  live(state, a => a[key] || (key === 'recoveryEnabled' && a[key] !== false) ? 'Ativa' : 'Inativa');
+  label.append(el('span', title, 'setting-title'), check, state);
   const text = el('p', typeof description === 'function' ? '' : description, warning ? 'warning' : '');
   if (typeof description === 'function') live(text, description);
   box.append(label, text);
@@ -118,7 +120,9 @@ function furySetting(account) {
     try { await api('accounts/' + account.id + '/update', { furyMode: select.value }); }
     catch (error) { select.value = account.furyMode || 'all'; throw error; }
   });
-  label.append(select); box.append(label);
+  label.append(select);
+  const controls = el('div', null, 'setting-controls');
+  controls.append(label); box.append(controls);
   return box;
 }
 const tierHeroes = new Map(), tierOpen = new Set();
@@ -407,7 +411,7 @@ function openInventoryRules(account, mode) {
 function bagSetting(account) {
   const mode = account.inventoryMode ?? (account.bagsEnabled ? 'dismantle' : 'off');
   const box = el('div', null, 'setting');
-  const modeLabel = el('label', 'Ação do inventário'), select = el('select');
+  const modeLabel = el('label', 'Modo de inventário'), select = el('select');
   select.dataset.inventoryMode = '';
   for (const [value, text] of [['off', 'Desativada'], ['dismantle', 'Desmanchar'], ['sell', 'Vender']]) {
     const option = el('option', text); option.value = value; select.append(option);
@@ -425,7 +429,10 @@ function bagSetting(account) {
     catch (error) { select.value = mode; throw error; }
   });
   modeLabel.append(select);
-  box.append(modeLabel, live(el('p'), a => mode === 'off' ? 'Venda e desmanche desativados.'
+  const heading = el('div', null, 'setting-heading');
+  heading.append(el('span', 'Ação do inventário', 'setting-title'),
+    el('span', mode === 'off' ? 'Inativa' : 'Ativa', 'setting-state'));
+  box.append(heading, live(el('p'), a => mode === 'off' ? 'Venda e desmanche desativados.'
     : a.bags?.status || 'Processa peças de Tier 0 fora da lista de proteção e sem trava.'));
   const label = el('label', null, 'threshold-label'), input = el('input');
   input.type = 'number'; input.min = '1'; input.max = '9999'; input.step = '1';
@@ -454,7 +461,12 @@ function bagSetting(account) {
   fillLabel.append(document.createTextNode('Vender/desmanchar ao preencher'), fill, document.createTextNode('% da bolsa'));
   const rules = el('button', 'Regras do inventário', 'secondary inventory-rules');
   rules.onclick = () => openInventoryRules(account, mode);
-  box.append(label, fillLabel, rules);
+  const options = el('details', null, 'setting-options');
+  options.append(el('summary', 'Configurar inventário'), label, fillLabel, rules);
+  const controls = el('div', null, 'setting-controls');
+  box.append(options);
+  controls.append(modeLabel);
+  box.append(controls);
   return box;
 }
 function eventSetting(account) {
@@ -501,32 +513,92 @@ function improvementText(counter) {
 const huntWhole = new Intl.NumberFormat('pt-BR', { maximumFractionDigits: 0 });
 function huntIndicator() {
   const panel = el('section', null, 'hunt-indicator');
-  const current = live(el('strong'), a => {
-    const hunts = a.identity?.hunts;
-    return hunts ? phaseLabel(hunts.current, a.identity.perEpisode) : 'Aguardando dados do jogo';
-  });
-  const rates = live(el('span'), a => Object.entries(huntUnits)
-    .filter(([mode]) => a.identity?.hunts?.[mode])
-    .map(([mode, unit]) => {
-      const metric = a.identity.hunts[mode];
-      return huntNumber.format(metric.currentRate) + ' ' + unit;
-    }).join(' · '));
-  const summary = el('div', null, 'hunt-current');
-  summary.append(el('span', 'Hunt atual'), current, rates);
-  summary.append(live(el('span'), a => {
+  function recentRate(session, mode) {
+    if (!Array.isArray(session?.recent) || !Number.isFinite(session.startedAt)) return null;
+    const now = Date.now();
+    const seconds = Math.min(60, Math.max(0, (now - session.startedAt) / 1000));
+    if (!seconds) return null;
+    let total = 0;
+    for (const sample of session.recent) {
+      const overlap = Math.max(0, sample.end - Math.max(sample.start, now - 60000));
+      total += sample[mode] * overlap / (sample.end - sample.start);
+    }
+    return total * 60 / seconds;
+  }
+  const header = el('div', null, 'analyzer-head');
+  const heading = el('div');
+  heading.append(el('h3', 'Hunt Analyzer'), live(el('p'), a => {
+    const h = a.identity?.hunts;
+    return h ? phaseLabel(h.current, a.identity.perEpisode) : 'Aguardando dados do jogo';
+  }));
+  header.append(heading, live(el('span', '', 'analyzer-session'), a => {
+    const h = a.identity?.hunts;
+    return h ? huntNumber.format(h.seconds || 0) + ' s · ' + (h.clears || 0) + ' clears · ' + (h.deaths || 0) + ' quedas' : '';
+  }));
+  panel.append(header);
+
+  const metrics = el('div', null, 'analyzer-metrics');
+  for (const [mode, unit] of Object.entries(huntUnits)) {
+    const card = el('div', null, 'analyzer-metric');
+    card.append(el('span', mode === 'exp' ? 'Experiência' : mode === 'gold' ? 'Gold' : 'Bags'),
+      live(el('strong'), a => {
+        const h = a.identity?.hunts;
+        const value = recentRate(h?.session, mode) ?? h?.[mode]?.instantRate;
+        return Number.isFinite(value) ? huntNumber.format(value) : '—';
+      }), el('small', unit + ' · Últimos 60 s'));
+    metrics.append(card);
+  }
+  panel.append(metrics);
+
+  const averages = el('section', null, 'analyzer-averages');
+  averages.append(el('h3', 'Média da sessão'), el('p', 'Acumulada desde a entrada na fase.', 'section-help'));
+  const averageGrid = el('div', null, 'analyzer-average-grid');
+  for (const [field, label, unit] of [
+    ['exp', 'Experiência', 'XP/min'], ['gold', 'Gold', 'moedas/min'],
+    ['bag', 'Bags', 'bags/min'], ['clearSeconds', 'Clear médio', 'segundos']
+  ]) {
+    const item = el('div', null, 'analyzer-average');
+    item.append(el('span', label), live(el('strong'), a => {
+      const hunts = a.identity?.hunts;
+      const previous = hunts?.session?.snapshots?.at(-1) ?? hunts?.session?.averages?.at(-1);
+      const mode = { exp: 'exp', gold: 'gold', bag: 'bag' }[field];
+      const value = hunts?.session?.average?.[field] ?? previous?.[field] ??
+        (field === 'clearSeconds' ? hunts?.averageRunSeconds : undefined) ??
+        (mode ? hunts?.[mode]?.measuredRate : undefined);
+      return Number.isFinite(value) ? huntNumber.format(value) : '—';
+    }), live(el('small'), a => field === 'clearSeconds' && a.identity?.hunts?.session?.average?.clearEstimated
+      ? 'segundos · estimativa da sessão' : unit));
+    averageGrid.append(item);
+  }
+  averages.append(averageGrid);
+  panel.append(averages);
+
+  const context = el('div', null, 'analyzer-context');
+  context.append(live(el('p'), a => {
     const h = a.identity?.hunts;
     if (!h) return '';
-    const power = h.power && h.required ? ' · Power ' + huntWhole.format(h.power) + ' / ' + huntWhole.format(h.required) : '';
-    const duration = ' · Média das runs ' + (h.averageRunSeconds
-      ? huntNumber.format(h.averageRunSeconds) + ' s' : '—');
-    return (h.safe ? '' : 'Risco de derrota · ') + 'Amostra de ' + h.seconds + 's · ' +
-      h.clears + ' clears · ' + h.deaths + ' quedas' + power + duration;
-  }), live(el('span'), a => {
+    const dps = h.dps ? 'DPS médio ' + huntWhole.format(h.dps) : '';
+    const fury = h.fury ? 'Fúria ' + huntNumber.format(h.fury.duration) + ' s · Recarga ' +
+      huntNumber.format(h.fury.cooldown) + ' s' : '';
+    const berserk = h.berserk > 1 ? 'Berserk ×' + huntNumber.format(h.berserk) : '';
+    const power = h.power && h.required ? 'Power ' + huntWhole.format(h.power) + ' / ' + huntWhole.format(h.required) : '';
+    return [dps, fury, berserk, power, h.safe ? '' : 'Risco de derrota'].filter(Boolean).join(' · ');
+  }), live(el('p'), a => {
+    const h = a.identity?.hunts;
+    if (!h?.fury?.remaining) return '';
+    const rates = Object.entries(huntUnits).filter(([mode]) => Number.isFinite(h[mode]?.combinedRate))
+      .map(([mode, unit]) => huntNumber.format(h[mode].combinedRate) + ' ' + unit).join(' · ');
+    return 'Berserk + Fúria · ' + Math.ceil(h.fury.remaining) + ' s restantes · ' +
+      [h.fury.dps ? huntWhole.format(h.fury.dps) + ' DPS' : '', rates].filter(Boolean).join(' · ');
+  }), live(el('p'), a => {
     const heroes = a.identity?.hunts?.heroes;
-    return heroes ? Object.entries(heroes).map(([name, xp]) => name + ' ' + huntNumber.format(xp) + ' XP/min').join(' · ') :
-      'Aguardando 60s para medir a XP por herói';
+    return heroes ? Object.entries(heroes).map(([name, xp]) => name + ' ' + huntNumber.format(xp) + ' XP/min').join(' · ') : '';
   }));
-  panel.append(summary);
+  panel.append(context);
+  const ranking = el('section', null, 'analyzer-ranking');
+  ranking.append(el('h3', 'Sugestões de hunt'));
+  const rankGrid = el('div', null, 'analyzer-rank-grid');
+  ranking.append(rankGrid);
   for (const [mode, unit] of Object.entries(huntUnits)) {
     const row = el('div', null, 'hunt-rate');
     row.append(el('h3', mode === 'exp' ? 'Experiência' : mode === 'gold' ? 'Gold' : 'Bags'));
@@ -549,12 +621,15 @@ function huntIndicator() {
       entry.append(position, info);
       row.append(entry);
     }
-    panel.append(row);
+    rankGrid.append(row);
   }
+  panel.append(ranking);
   panel.append(live(el('p', null, 'owl-status'), a => {
     const h = a.identity?.hunts;
     if (!h) return '';
-    return 'Até uma fase por episódio · Power recomendado até 33% acima do grupo · XP geral do herói com menor ganho.' +
+    const buffs = h.fury ? 'Ranking com Fúria a cada ' + huntNumber.format(h.fury.duration + h.fury.cooldown) +
+      ' s' + (h.berserk > 1 ? ' e Berserk ×' + huntNumber.format(h.berserk) : '') + ' · ' : '';
+    return buffs + 'Até uma fase por episódio · Power recomendado até 33% acima do grupo · XP geral do herói com menor ganho.' +
       (h.exp?.phase ? '' : ' Nenhuma fase segura identificada.');
   }));
   const improvement = live(el('p', null, 'owl-status'), a => {
@@ -615,7 +690,7 @@ function huntPanel(account) {
       details.append(el('p', 'Prioriza a fase liberada com mais espécies pendentes e fica nela até concluir o bestiário de todas elas.'));
     } else {
       details.append(el('p', 'Ao ativar, escolhe a fase com maior rendimento conservador em ' + huntUnits[selected] +
-        ' e reavalia a cada minuto.'));
+        ' e reavalia a cada minuto ou quando o Berserk ou o ciclo da Fúria mudar.'));
     }
     if (mode !== selected) {
       details.append(el('p', 'Ao ativar, o manager assume a troca de fases e desliga o avanço automático do jogo.'),
@@ -1229,6 +1304,7 @@ function renderWorkspace() {
   const account = latestAccounts.find(a => a.id === selectedId);
   const berserk = account?.identity?.connected && account.identity.berserk > 1;
   document.documentElement?.classList?.toggle('berserk-mode', berserk);
+  document.querySelector('.terminal').hidden = activeTab !== 'logs';
   if (!account) { list.replaceChildren(el('p', 'Adicione uma conta ou busque sessões abertas.', 'empty-state')); return; }
   const signature = workspaceKey(account);
   currentAccount = account;
@@ -1274,16 +1350,26 @@ function renderWorkspace() {
   }, 'danger'));
   head.append(title, headActions); panel.append(head);
   const tabs = el('nav', null, 'workspace-tabs'); tabs.setAttribute('aria-label', 'Seções da conta');
-  for (const [key, label] of [['automations', 'Automações'], ['hunt', 'Hunt'], ['heroes', 'Personagens'], ['loot', 'Busca de loot'], ['legacy', 'Legacy Board'], ['skills', 'Habilidades'], ['account', 'Gerenciar conta']]) {
+  for (const [key, label] of [['automations', 'Automações'], ['hunt', 'Hunt'], ['heroes', 'Personagens'], ['loot', 'Busca de loot'], ['legacy', 'Legacy Board'], ['skills', 'Habilidades'], ['account', 'Gerenciar conta'], ['logs', 'Logs']]) {
     const tab = el('button', label, key === activeTab ? 'active' : '');
     tab.type = 'button'; if (key === activeTab) tab.setAttribute('aria-current', 'page');
     tab.onclick = () => { activeTab = key; previous = ''; renderWorkspace(); };
     tabs.append(tab);
   }
-  panel.append(tabs, huntIndicator());
+  panel.append(tabs);
+  if (activeTab === 'hunt') panel.append(huntIndicator());
   const content = el('div', null, 'workspace-content');
   if (activeTab === 'automations') {
-    content.append(el('h3', 'Controles de automação'), el('p', 'Ative os recursos e acompanhe o estado de cada um.', 'section-help'));
+    content.className += ' automation-content';
+    const heading = el('div', null, 'automation-heading');
+    const headingText = el('div');
+    headingText.append(el('h3', 'Automações'), el('p', 'Controle os recursos desta conta.', 'section-help'));
+    heading.append(headingText, live(el('span', '', 'automation-count'), a => {
+      const enabled = ['furyEnabled', 'raidEnabled', 'eventsEnabled', 'streamChestEnabled',
+        'liveWordEnabled', 'tierEnabled'].filter(key => a[key]).length;
+      return enabled + ' ativas';
+    }));
+    content.append(heading);
     const settings = el('section', null, 'settings');
     settings.append(furySetting(account),
       setting(account, 'Entrar automaticamente na raid', 'raidEnabled', a => a.raidEnabled
@@ -1299,9 +1385,10 @@ function renderWorkspace() {
     const recovery = settings.lastElementChild.querySelector('input');
     recovery.checked = account.recoveryEnabled !== false;
     content.append(settings);
-    content.append(button('Configurar espaços do auto tier', () => {
+    const tierAction = button('Configurar espaços do auto tier', () => {
       activeTab = 'heroes'; previous = ''; renderWorkspace();
-    }));
+    }, 'secondary');
+    content.append(tierAction);
   } else if (activeTab === 'hunt') {
     content.append(huntPanel(account), bestiaryDecisionPanel(account));
   } else if (activeTab === 'heroes') {
@@ -1323,6 +1410,8 @@ function renderWorkspace() {
     content.append(legacyPanel(account));
   } else if (activeTab === 'skills') {
     content.append(skillsPanel(account));
+  } else if (activeTab === 'logs') {
+    content.append(el('h3', 'Logs de atividade'));
   } else {
     content.append(el('h3', 'Acesso e cadastro'), el('p', 'Navegador da conta: ' + browserName, 'section-help'));
     const actions = el('div', null, 'actions');
@@ -1362,11 +1451,14 @@ create.onsubmit = event => {
   });
 };
 document.querySelector('#jump-terminal').onclick = () => {
-  terminalOutput.closest('.terminal').scrollIntoView({ block: 'start' });
+  activeTab = 'logs'; previous = ''; renderWorkspace();
   terminalOutput.focus({ preventScroll: true });
 };
 void refresh().catch(showError);
 setInterval(() => void refresh().catch(showError), 3000);
+setInterval(() => {
+  if (activeTab === 'hunt' && currentAccount) liveBindings.forEach(update => update(currentAccount));
+}, 1000);
 setInterval(() => void refreshHistory(), 3000);
 void refreshTerminal();
 setInterval(() => void refreshTerminal(), 3000);

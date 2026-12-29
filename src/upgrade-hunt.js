@@ -268,14 +268,17 @@ function checkUpgrade(watcher, { game, frame, state, view }) {
     }
     if (equipped !== food.id) return equip(food);
     if (!updateHuntSkills(watcher, cycle, frame, 'hunt-damage', destination.number)) return;
-    if (goldFarm && (!cycle.gold || cycle.gold.nextAt <= Date.now() || cycle.gold.phase > phase.maxima)) {
+    const boostsChanged = cycle.gold && (cycle.gold.berserk !== view.frenesi?.multiplicador ||
+      cycle.gold.duration !== view.golpe?.dura_s || cycle.gold.cycle !== view.golpe?.espera_total_s);
+    if (goldFarm && (!cycle.gold || boostsChanged || cycle.gold.nextAt <= Date.now() || cycle.gold.phase > phase.maxima)) {
       if (cycle.retryGoldAt > Date.now()) return report('Aguardando dados de rendimento por gold.');
       const best = bestHunts(game, frame.contentWindow.MotorRubiniIdle, frame.contentWindow.RI)?.gold;
       if (!best?.phase) {
         cycle.retryGoldAt = Date.now() + 1000;
         return report('Aguardando dados de rendimento por gold.');
       }
-      cycle.gold = { phase: best.phase, nextAt: Date.now() + HUNT_INTERVAL_MS };
+      cycle.gold = { phase: best.phase, nextAt: Date.now() + HUNT_INTERVAL_MS,
+        berserk: view.frenesi?.multiplicador, duration: view.golpe?.dura_s, cycle: view.golpe?.espera_total_s };
     }
     const farmNumber = goldFarm ? cycle.gold.phase : farm.number;
     farmLabel = Math.ceil(farmNumber / per) + '-' + ((farmNumber - 1) % per + 1);

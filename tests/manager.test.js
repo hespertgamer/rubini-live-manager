@@ -261,6 +261,31 @@ test('hunts por EXP, Gold e Bag reavaliam a cada minuto e trocam só quando nece
     assert.equal(game.e.fase.atual, phase + 1);
   }
   assert.equal(commands.length, 7);
+
+  // The ranking follows the full Fury cycle, even between activations.
+  account.huntMode = 'exp';
+  game.v.golpe = { dura_s: 13, espera_total_s: 80, x: 2, ativo_s: 0 };
+  frame.contentWindow.MotorRubiniIdle.ritmoDaFase = (_n, _t, phase, frenzy, fury) => ({
+    xp: phase === 3 ? 100 : phase === 7 ? 90 + 100 * fury : phase === 11 ? 150 * frenzy : 0
+  });
+  const refresh = async (berserk, cooldown) => {
+    game.v.frenesi = { multiplicador: berserk, fracao: berserk - 1 };
+    game.v.golpe.espera_total_s = 13 + cooldown;
+    state.identity = { hunts: { berserk, fury: { duration: 13, cooldown } } };
+    await tick();
+  };
+  await refresh(1, 67);
+  assert.equal(game.e.fase.atual, 7);
+  assert.equal(state.hunt.rate, 106.25);
+  await refresh(2, 67);
+  assert.equal(game.e.fase.atual, 11);
+  game.v.golpe.ativo_s = 8;
+  await refresh(2, 67);
+  assert.equal(game.e.fase.atual, 11);
+  await refresh(1, 67);
+  assert.equal(game.e.fase.atual, 7);
+  await refresh(1, 147);
+  assert.equal(game.e.fase.atual, 3);
 });
 
 test('tentativa antiga só pode ser reavaliada uma vez', async () => {

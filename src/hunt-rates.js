@@ -5,7 +5,8 @@ export function bestHunts(game, motor, ri, now = Date.now()) {
   const { N, e, v } = game || {};
   const current = v?.fase?.atual;
   const maximum = e?.fase?.maxima;
-  const frenzy = e?.frenesi / N?.frenesi?.maximo;
+  const berserk = v?.frenesi?.multiplicador;
+  const frenzy = v?.frenesi?.ligado ? 1 : v?.frenesi?.fracao ?? e?.frenesi / N?.frenesi?.maximo;
   const stats = v?.ritmo;
   if (!motor?.ritmoDaFase || !v?.time || current !== e?.fase?.atual ||
       !Number.isSafeInteger(N?.fases?.por_regiao) || N.fases.por_regiao < 1 ||
@@ -14,13 +15,40 @@ export function bestHunts(game, motor, ri, now = Date.now()) {
 
   const names = v.em_campo || [];
   const power = v.grupo?.forca;
+  // The cooldown starts on activation. The engine expects the active share of the full cycle.
+  const { dura_s: duration, espera_total_s: cycle, x: damage = N.presenca?.golpe_x } = v.golpe || {};
+  const fury = Number.isFinite(duration) && Number.isFinite(cycle) && duration > 0 && cycle >= duration
+    ? duration / cycle : 0;
+  const hunts = { current, power, berserk };
+  if (berserk > 1 && v.frenesi.ligado) {
+    const hud = ri?.campeao?.berserk?.(game);
+    if (hud?.ligado && hud.estreito) hunts.berserkRemaining = hud.minimo;
+  }
+  let combined;
+  if (fury) {
+    hunts.fury = { duration, cooldown: cycle - duration };
+    const speed = hunts.berserk ?? 1 + frenzy * (N.frenesi.multiplicador_cheia - 1);
+    const cap = N.arvore?.teto_de_velocidade ?? Infinity;
+    const attackRate = speed * Math.max(1, Math.min(v.time.velocidade, cap / speed));
+    const dps = v.time.dano * attackRate * (1 + (v.time.dano_com_frenesi ?? 0) * frenzy);
+    if (Number.isFinite(dps)) hunts.dps = dps * (1 + fury * (damage - 1));
+    // A full-strength simulation describes the overlap, while the ranking uses the cycle average.
+    if (berserk > 1 && v.golpe.ativo_s > 0) {
+      combined = motor.ritmoDaFase(N, v.time, current, frenzy, 1);
+      hunts.fury.remaining = v.golpe.ativo_s;
+      if (Number.isFinite(dps)) hunts.fury.dps = dps * damage;
+    }
+  }
+  // The current phase exposes both raw rewards and the totals including account bonuses.
+  const rewardMultiplier = field => stats.bruto?.[field] > 0 && Number.isFinite(stats[field])
+    ? stats[field] / stats.bruto[field] : 1 + stats['bonus_de_' + field];
   const metrics = [
-    ['exp', 'xp', 1 + stats.bonus_de_xp],
-    ['gold', 'moedas', 1 + stats.bonus_de_moedas],
+    ['exp', 'xp', rewardMultiplier('xp')],
+    ['gold', 'moedas', rewardMultiplier('moedas')],
     ['bag', 'bags', 1]
   ];
-  const hunts = { current, power, berserk: v.frenesi?.multiplicador };
   const samples = new Map();
+  let sessionRates;
 
   // One observer per game session, shared by the panel and the automatic hunts.
   if (Array.isArray(ri?.ouvintesDeEvento) && names.length && Number.isFinite(e.contadores?.tempo_de_jogo_s)) {
@@ -39,6 +67,15 @@ export function bestHunts(game, motor, ri, now = Date.now()) {
       } catch { /* Storage may be unavailable in the game page. */ }
       observer = { game, listeners: ri.ouvintesDeEvento, rows, storageKey, bags: 0, deaths: 0, switches: 0,
         runSeconds: 0, runs: 0 };
+      globalThis[key] = observer;
+    }
+    // Upgrade listeners retained by an already open game page.
+    if (observer.listenerVersion !== 2) {
+      const index = observer.listeners.indexOf(observer.listener);
+      if (index >= 0) observer.listeners.splice(index, 1);
+      observer.runSeconds ||= 0;
+      observer.runs ||= 0;
+      observer.runStart = null;
       observer.listener = (event, remote, source) => {
         if (remote || source !== game) return;
         if (event?.tipo === 'bag') observer.bags++;
@@ -47,7 +84,7 @@ export function bestHunts(game, motor, ri, now = Date.now()) {
           observer.switches++;
           observer.runStart = Date.now();
         }
-        if (event?.tipo === 'caiu') observer.runStart = null;
+        if (event?.tipo === 'caiu' || event?.tipo === 'fase_recomecou') observer.runStart = null;
         if (event?.tipo === 'fase_vencida') {
           const time = Date.now();
           if (observer.runStart && time > observer.runStart) {
@@ -58,7 +95,7 @@ export function bestHunts(game, motor, ri, now = Date.now()) {
         }
       };
       observer.listeners.push(observer.listener);
-      globalThis[key] = observer;
+      observer.listenerVersion = 2;
     }
     observer.storageKey ||= '__rubiniHuntSamples:' + (globalThis.SITE?.estadoDaSessao?.()?.nick || '');
     const build = JSON.stringify([v.frenesi?.multiplicador, game.velocidade,
@@ -78,10 +115,23 @@ export function bestHunts(game, motor, ri, now = Date.now()) {
       })
     };
     const last = observer.last;
+    if (!observer.session || observer.session.phase !== current || observer.session.roster !== JSON.stringify(names) ||
+        (last && (last.switches !== point.switches || last.clock > point.clock))) {
+      observer.session = { phase: current, roster: JSON.stringify(names), seconds: 0, gains: names.map(() => 0), gold: 0, bags: 0,
+        runSeconds: 0, runs: 0, clears: 0, deaths: 0,
+        recent: [], startedAt: last?.current === current ? last.now : now };
+    }
+    const session = observer.session;
+    // A page can retain the observer across manager updates.
+    // Older sessions have cumulative totals but no rolling-window samples.
+    if (!Array.isArray(session.recent)) session.recent = [];
+    if (!Number.isFinite(session.startedAt)) session.startedAt = (last?.now ?? now) - (session.seconds || 0) * 1000;
+    session.clears ??= 0;
+    session.deaths ??= 0;
     if (last?.clock > point.clock) observer.rows = [];
     const seconds = (now - last?.now) / 1000;
     if (last?.build === build && last.current === current && last.switches === point.switches &&
-        seconds > 0 && seconds <= 15 && point.clock > last.clock && v.luta?.cacando !== false && !game.parado) {
+        seconds > 0 && seconds <= 15 && point.clock > last.clock && !game.parado) {
       const gains = point.heroes.map((hero, i) => {
         const before = last.heroes[i];
         if (hero.level === before.level) return hero.xp - before.xp;
@@ -94,12 +144,41 @@ export function bestHunts(game, motor, ri, now = Date.now()) {
       const gold = point.gold - last.gold + (rolled ? point.previousGold : 0);
       const clears = point.clears - last.clears;
       if (gains.every(x => Number.isFinite(x) && x >= 0) && gold >= 0 && clears >= 0) {
+        const bags = point.bags - last.bags;
+        session.seconds += seconds;
+        session.gold += gold;
+        session.bags += bags;
+        session.clears += clears;
+        session.deaths += point.deaths - last.deaths;
+        session.runSeconds += point.runSeconds - last.runSeconds;
+        session.runs += point.runs - last.runs;
+        gains.forEach((gain, i) => session.gains[i] += gain);
+        session.recent.push({ start: last.now, end: now, exp: Math.min(...gains), gold, bag: bags });
         observer.rows.push({ now, build, phase: current, seconds, gains, gold, clears,
           runSeconds: point.runSeconds - last.runSeconds, runs: point.runs - last.runs,
           bags: point.bags - last.bags, deaths: point.deaths - last.deaths });
       }
     }
     observer.last = point;
+    session.recent = session.recent.filter(sample => sample.end > now - 60000);
+    const windowSeconds = Math.min(60, Math.max(0, (now - session.startedAt) / 1000));
+    const recentTotals = { exp: 0, gold: 0, bag: 0 };
+    for (const sample of session.recent) {
+      const fraction = Math.max(0, sample.end - Math.max(sample.start, now - 60000)) / (sample.end - sample.start);
+      for (const mode of Object.keys(recentTotals)) recentTotals[mode] += sample[mode] * fraction;
+    }
+    const instant = Object.fromEntries(Object.entries(recentTotals).map(([mode, total]) =>
+      [mode, windowSeconds > 0 ? total * 60 / windowSeconds : 0]));
+    const average = session.seconds > 0 ? {
+      exp: Math.min(...session.gains) * 60 / session.seconds,
+      gold: session.gold * 60 / session.seconds, bag: session.bags * 60 / session.seconds,
+      clearSeconds: session.runs > 0 ? session.runSeconds / session.runs :
+        session.clears > 0 ? session.seconds / session.clears : undefined,
+      clearEstimated: session.runs === 0 && session.clears > 0
+    } : null;
+    sessionRates = { seconds: session.seconds, clears: session.clears, deaths: session.deaths,
+      instant: session.seconds > 0 ? instant : undefined, average, recent: session.recent,
+      startedAt: session.startedAt };
     observer.rows = observer.rows.filter(row => now - row.now <= 900000).slice(-600);
     if (now - (observer.savedAt || 0) >= 15000) {
       try {
@@ -128,24 +207,25 @@ export function bestHunts(game, motor, ri, now = Date.now()) {
   }
 
   const active = samples.get(current);
-  hunts.seconds = Math.round(active?.seconds || 0);
-  hunts.clears = active?.clears || 0;
-  hunts.deaths = active?.deaths || 0;
+  hunts.session = sessionRates;
+  hunts.seconds = Math.round(sessionRates?.seconds || 0);
+  hunts.clears = sessionRates?.clears || 0;
+  hunts.deaths = sessionRates?.deaths || 0;
   if (active?.runs) hunts.averageRunSeconds = active.runSeconds / active.runs;
   if (active?.seconds >= 60) hunts.heroes = active.heroes;
   const candidates = [];
   for (let phase = 1; phase <= maximum; phase++) {
-    const raw = phase === current ? stats : motor.ritmoDaFase(N, v.time, phase, frenzy);
+    const useStats = phase === current && !fury;
+    const raw = useStats ? stats : motor.ritmoDaFase(N, v.time, phase, frenzy, fury);
     const required = motor.forcaRecomendada?.(N, v.time, phase);
     const ratio = power > 0 && required > 0 ? power / required : 1;
     const sample = samples.get(phase);
     const failed = raw.vence === false || raw.quedas > 0 || raw.quedas_por_minuto > 0;
     const withinPower = typeof motor.forcaRecomendada !== 'function' ||
       (power > 0 && required > 0 && required <= power * 1.33);
-    const safe = !sample?.deaths && withinPower;
     const rates = {};
     for (const [mode, field, multiplier] of metrics) {
-      const value = raw[field] * (phase === current ? 1 : multiplier);
+      const value = raw[field] * (useStats ? 1 : multiplier);
       if (Number.isFinite(value)) rates[mode] = value;
     }
     candidates.push({ phase, sample, safe: withinPower, ratio, required, rates, failed });
@@ -153,12 +233,11 @@ export function bestHunts(game, motor, ri, now = Date.now()) {
   const origin = candidates[current - 1];
   hunts.required = origin.required;
   hunts.safe = origin.safe && !active?.deaths;
-  for (const [mode] of metrics) {
-    const field = metrics.find(metric => metric[0] === mode)[1];
-    const base = stats[field];
+  for (const [mode, field, multiplier] of metrics) {
+    const base = origin.rates[mode];
     if (!Number.isFinite(base)) continue;
     const measured = active?.seconds >= 60 && (mode !== 'bag' || active.clears >= 2);
-    const currentRate = measured ? active[mode] : base;
+    const currentRate = measured && !fury ? active[mode] : base;
     const top = [];
     for (const candidate of candidates) {
       const { phase, sample, safe, ratio, required, rates, failed } = candidate;
@@ -178,6 +257,9 @@ export function bestHunts(game, motor, ri, now = Date.now()) {
     }).slice(0, 3);
     const best = distinct[0];
     hunts[mode] = { phase: best?.phase, rate: best?.rate, currentRate, measured: !!measured,
+      measuredRate: measured ? active[mode] : undefined,
+      instantRate: sessionRates?.instant?.[mode],
+      combinedRate: combined ? combined[field] * multiplier : undefined,
       top: distinct.map(({ score, ...item }) => item) };
   }
   return hunts;
