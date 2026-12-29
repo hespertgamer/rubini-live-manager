@@ -1,5 +1,5 @@
 export const skillBuilds = ['boss-damage', 'boss-defense', 'hunt-damage', 'hunt-defense', 'sustain'];
-const sustain = {
+export const sustain = {
   Knight: { muralha: 8, lamina: 6, furia: 0 },
   Druid: { cura: 8, terra: 0, companheiro: 6 },
   Sorcerer: { fogo: 0, energia: 6, gelo: 8 }

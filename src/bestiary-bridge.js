@@ -33,6 +33,9 @@ export async function bestiaryBridge(action, request = {}, calculateHunts) {
     return { ok: true };
   }
   if (action === 'hunt') {
+    const improvement = window.__rubiniUpgrade?.upgradeCycle;
+    if (improvement?.game === game && improvement.settings?.farmMode && improvement.phase != null)
+      return { ok: false, reason: 'Aguardando a bag de melhoria.' };
     const session = window.SITE?.estadoDaSessao?.();
     if (!session?.logado || !request.nickname || session.nick?.trim().toLowerCase() !== request.nickname.toLowerCase())
       return { ok: false, reason: 'Conta indisponível.' };

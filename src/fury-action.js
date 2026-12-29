@@ -1,4 +1,11 @@
 import { inspectTier, submitTier, tierAttemptKey, tierResource } from './tier.js';
+import { buyAfterClear, buyBlessing, hasSustain } from './owl.js';
+import { sustain } from './skills.js';
+
+export function clearDestination(phase, choice) {
+  if (choice !== 'won' || phase.venceu_a_ultima) return phase.maxima;
+  return phase.maxima > 1 ? phase.maxima - 1 : null;
+}
 
 // Check the current fight immediately before spending Fury.
 export function isBossOrRaidFight(game) {
@@ -46,7 +53,7 @@ export function watchGame(settings) {
   if (!watcher) {
     watcher = window.__rubiniGame = {
       results: [], tierResults: [], status: 'Aguardando recarga Fury',
-      checks: [checkFury, checkTier], attempts: new Set(), waitingFunds: new Map()
+      checks: [checkFury, checkSpending], attempts: new Set(), waitingFunds: new Map()
     };
     watcher.check = () => {
       if (!watcher.active || Date.now() >= watcher.expires) {
@@ -54,6 +61,7 @@ export function watchGame(settings) {
         watcher.timer = null;
         watcher.observer?.disconnect();
         watcher.button = null;
+        stopSpending(watcher);
         return;
       }
       let snapshot;
@@ -72,7 +80,7 @@ export function watchGame(settings) {
         try { check(watcher, snapshot); }
         catch (error) {
           if (check === checkRaid) watcher.raidStatus = 'Raid · ' + error.message;
-          else if (check === checkTier) watcher.tierStatus = 'Forja · ' + error.message;
+          else if (check === checkSpending) watcher.tierStatus = 'Forja · ' + error.message;
           else watcher.status = 'Fury · ' + error.message;
         }
       }
@@ -80,9 +88,14 @@ export function watchGame(settings) {
   }
   // Refresh the handlers on manager restart while preserving in-flight commands.
   watcher.checks[0] = checkFury;
-  watcher.checks[1] = checkTier;
+  watcher.checks[1] = checkSpending;
   watcher.checks[2] = checkRaid;
   watcher.raidResults ??= [];
+  watcher.purchases ??= [];
+  watcher.blessings = settings.blessings || [];
+  const clearPhase = settings.clearPhase ?? 'latest';
+  if (watcher.clearPhase !== clearPhase) watcher.spending = null;
+  watcher.clearPhase = clearPhase;
   watcher.waitingFunds ??= new Map();
   if (settings.reset) {
     watcher.attempts.clear();
@@ -92,12 +105,12 @@ export function watchGame(settings) {
   const { enabled, mode, nickname, selections } = settings;
   Object.assign(watcher, { enabled, mode, nickname, selections, expires: Date.now() + 10000 });
   watcher.raidEnabled = settings.raidEnabled === true;
-  watcher.active = !!(settings.enabled || settings.selections?.length || watcher.raidEnabled);
+  watcher.active = !!(settings.enabled || settings.selections?.length || watcher.raidEnabled || watcher.blessings.length);
   if (watcher.active && !watcher.timer) watcher.timer = setInterval(watcher.check, 50);
   watcher.check();
   return { status: watcher.enabled ? watcher.status : 'Fury pausado', results: watcher.results.splice(0),
     raidStatus: watcher.raidStatus, raidResults: watcher.raidResults.splice(0),
-    tierStatus: watcher.tierStatus, tierResults: watcher.tierResults.splice(0) };
+    tierStatus: watcher.tierStatus, tierResults: watcher.tierResults.splice(0), purchases: watcher.purchases.splice(0) };
 }
 
 function readGameSnapshot(nickname) {
@@ -172,9 +185,67 @@ function checkFury(watcher, { frame, game, view }) {
   }).finally(() => { watcher.pending = false; });
 }
 
-function checkTier(watcher, { game, motor, view, state }) {
-  if (!watcher.selections?.length || watcher.tierPending || watcher.inventoryBusy) return;
-  if (!view?.herois || !state?.herois || !motor?.gastosDoTier) return;
+function stopSpending(watcher) {
+  const observer = watcher.clearObserver;
+  if (observer) {
+    const index = observer.listeners.indexOf(observer.listener);
+    if (index >= 0) observer.listeners.splice(index, 1);
+  }
+  watcher.clearObserver = null;
+  watcher.spending = null;
+}
+
+function checkSpending(watcher, snapshot) {
+  const { game, frame, state, view, motor } = snapshot;
+  const listeners = frame.contentWindow.RI.ouvintesDeEvento;
+  if ((!watcher.selections?.length && !watcher.blessings.length) || !Array.isArray(listeners))
+    return stopSpending(watcher);
+  if (watcher.clearObserver?.game !== game || watcher.clearObserver.listeners !== listeners) {
+    stopSpending(watcher);
+    const listener = (event, remote, current) => {
+      if (remote || current !== game || !watcher.active || Date.now() >= watcher.expires) return;
+      if (event?.tipo === 'caiu' || event?.tipo === 'fase_trocou') {
+        watcher.spending = null;
+        return;
+      }
+      if (event?.tipo !== 'fase_vencida' || watcher.spending || !hasSustain(game) ||
+          !Number.isSafeInteger(event.fase) || event.fase < 1) return;
+      const { atual, maxima } = game.e.fase;
+      // The game can unlock the next phase before dispatching the victory.
+      const target = clearDestination(game.e.fase, watcher.clearPhase);
+      const unlockedNext = event.primeira_vez === true && event.fase + 1 === maxima;
+      if (event.fase !== atual || (watcher.clearPhase === 'won'
+        ? event.primeira_vez === true || event.fase !== target
+        : event.fase !== target && !unlockedNext)) return;
+      watcher.spending = { game, phase: event.fase, finishedBlessings: new Set() };
+    };
+    listeners.push(listener);
+    watcher.clearObserver = { game, listeners, listener };
+  }
+  const cycle = watcher.spending;
+  if (!cycle) {
+    watcher.tierStatus = 'Aguardando clear com Sustain na fase mais alta ' +
+      (watcher.clearPhase === 'won' ? 'vencida.' : 'liberada.');
+    return;
+  }
+  if (state.fase?.atual !== cycle.phase || !hasSustain(game)) {
+    watcher.spending = null;
+    return;
+  }
+  const upgrade = window.__rubiniUpgrade;
+  if (watcher.tierPending || watcher.purchasePending || watcher.inventoryBusy || upgrade?.skillPending ||
+      upgrade?.upgradePending || view.fase?.atual !== cycle.phase) return;
+  for (const [key, id] of watcher.blessings) {
+    if (!cycle.finishedBlessings.has(key)) return buyAfterClear(watcher, cycle, key, id);
+  }
+  if (!watcher.selections?.length || !motor?.gastosDoTier || !view.herois || !state.herois) {
+    watcher.spending = null;
+    return;
+  }
+  checkTier(watcher, snapshot);
+}
+
+function checkTier(watcher, { game, motor, state }) {
   const { candidates, diagnostics } = inspectTier(game, motor, watcher.selections);
   const candidate = candidates.find(item => {
     const key = tierAttemptKey(item);
@@ -183,6 +254,7 @@ function checkTier(watcher, { game, motor, view, state }) {
     return !wait || state.conta?.[wait.resource] > wait.balance;
   });
   if (!candidate) {
+    watcher.spending = null;
     watcher.tierStatus = diagnostics.map(d => {
       const blocked = candidates.find(c => c.hero === d.hero && c.slot === d.slot);
       const wait = blocked && watcher.waitingFunds.get(tierAttemptKey(blocked));
@@ -205,13 +277,15 @@ function checkTier(watcher, { game, motor, view, state }) {
     if (result.outcome === 'tier_falhou' || resource) watcher.attempts.delete(key);
     watcher.tierResults.push({ candidate, ...result, resource });
   }).catch(error => {
+    watcher.spending = null;
     watcher.tierResults.push({ candidate, reason: error.message, uncertain: true });
   }).finally(() => { watcher.tierPending = false; });
 }
 
 export const gameWatcherExpression = settings => {
   const helpers = [isBossOrRaidFight, furyFrame, activateFury, inspectTier, submitTier, tierAttemptKey, tierResource,
-    readGameSnapshot, checkFury, checkTier, checkRaid];
-  return '(() => { ' + helpers.map(fn => fn.toString()).join('\n') +
+    readGameSnapshot, checkFury, checkTier, checkRaid, checkSpending, stopSpending, clearDestination,
+    hasSustain, buyBlessing, buyAfterClear];
+  return '(() => { const sustain = ' + JSON.stringify(sustain) + '; ' + helpers.map(fn => fn.toString()).join('\n') +
     '; return (' + watchGame.toString() + ')(' + JSON.stringify(settings) + '); })()';
 };

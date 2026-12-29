@@ -59,6 +59,7 @@ export class HuntMonitor {
         return;
       }
       if (!['exp', 'gold', 'bag'].includes(mode) || !page) return;
+      if (state.farmImprovement?.active) return;
       const nickname = account.gameNickname || state.identity?.nickname;
       if (!nickname) return;
       const previous = state.hunt;

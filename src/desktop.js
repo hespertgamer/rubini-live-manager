@@ -3,7 +3,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Worker } from 'node:worker_threads';
 import { offlineBoard } from './legacy.js';
-import { AccountStore, inventoryMode, huntMode } from './accounts.js';
+import { AccountStore, accountView, inventoryMode, huntMode } from './accounts.js';
 import { FuryMonitor } from './monitor.js';
 import { HistoryStore } from './history.js';
 import { registerUpdater } from './updater.js';
@@ -47,15 +47,14 @@ if (!app.requestSingleInstanceLock()) {
       if (!window || event.sender !== window.webContents || event.senderFrame !== window.webContents.mainFrame)
         throw new Error('Acesso negado.');
       if (route === 'accounts' && body === undefined)
-        return store.accounts.map(({ bridgeToken, bestiaryProgress, bestiaryHistory, tierAttempts, tierLegacyRechecked, ...account }) =>
-          ({ ...account, huntMode: huntMode(account), ...monitor.state(account.id) }));
+        return store.accounts.map(account => accountView(account, monitor.state(account.id)));
       if (route === 'discovery' && body === undefined) return monitor.discovery;
       if (route === 'history/live' && body === undefined) {
         const batches = await Promise.all(store.accounts.map(async account => {
           const entries = await history.recent(account.id, 120);
           return entries.map(entry => ({ ...entry, account: account.displayName, accountId: account.id }));
         }));
-        return batches.flat().sort((a, b) => String(b.at).localeCompare(String(a.at))).slice(0, 120).reverse();
+        return batches.flat().sort((a, b) => String(a.at).localeCompare(String(b.at))).slice(-120);
       }
       if (route === 'discovery/scan' && body && typeof body === 'object') return monitor.discover();
       if (route === 'accounts' && body && typeof body === 'object') return store.create(body.displayName);
@@ -90,8 +89,10 @@ if (!app.requestSingleInstanceLock()) {
           return { ok: true };
         }
         const previous = inventoryMode(store.get(id));
-        const changingHunt = 'huntMode' in body || 'bestiaryEnabled' in body || 'upgrade' in body;
-        const changingUpgrade = changingHunt && (huntMode(store.get(id)) === 'upgrade' || body.huntMode === 'upgrade');
+        const changingHunt = 'huntMode' in body || 'bestiaryEnabled' in body || 'upgrade' in body ||
+          'farmImprovement' in body || 'clearPhase' in body;
+        const changingUpgrade = changingHunt && (huntMode(store.get(id)) === 'upgrade' || body.huntMode === 'upgrade' ||
+          store.get(id).farmImprovement || 'farmImprovement' in body || 'clearPhase' in body);
         if (changingUpgrade) {
           if (monitor.savingHunt.has(id)) throw new Error('Aguarde o salvamento da hunt.');
           monitor.savingHunt.add(id);
@@ -101,8 +102,8 @@ if (!app.requestSingleInstanceLock()) {
             while (monitor.busy.has(id) || monitor.bagBusy.has(id) || monitor.hunt.busy.has(id))
               await new Promise(resolve => setTimeout(resolve, 100));
           }
-          if (changingHunt && (monitor.hunt.busy.has(id) || monitor.state(id).owl?.pending))
-            throw new Error('Hunt ou compra da Bênção da Coruja em andamento. Tente novamente em instantes.');
+          if (changingHunt && monitor.hunt.busy.has(id))
+            throw new Error('Hunt em andamento. Tente novamente em instantes.');
           if (('inventoryMode' in body || 'bagsEnabled' in body) && monitor.bagBusy.has(id))
             throw new Error('Inventário em operação. Aguarde a conclusão para trocar o modo.');
           if (body.resetTierAttempts && monitor.bagBusy.has(id))
@@ -110,11 +111,11 @@ if (!app.requestSingleInstanceLock()) {
           if ((body.tierEnabled === true || 'tierSelections' in body) && monitor.bagBusy.has(id))
             throw new Error('Inventário em operação. Aguarde para alterar a seleção de tier.');
           await store.update(id, body);
-          if (changingUpgrade || ['raidEnabled', 'furyEnabled', 'furyMode', 'tierEnabled', 'tierSelections', 'resetTierAttempts'].some(key => key in body))
+          if (changingUpgrade || ['owlEnabled', 'cloverEnabled', 'millEnabled', 'raidEnabled', 'furyEnabled', 'furyMode', 'tierEnabled', 'tierSelections', 'resetTierAttempts'].some(key => key in body))
             await monitor.syncGame(id, body.resetTierAttempts === true);
           await monitor.logAction(id, 'settings', 'ok', { fields: Object.keys(body).filter(k =>
-            ['furyEnabled', 'owlEnabled', 'furyMode', 'inventoryMode', 'inventoryRules', 'bagThreshold', 'bagFillPercent', 'huntMode', 'upgrade', 'bestiaryEnabled', 'eventsEnabled', 'streamChestEnabled',
-              'raidEnabled', 'liveWordEnabled', 'tierEnabled', 'tierSelections', 'recoveryEnabled', 'resetTierAttempts'].includes(k)) });
+            ['furyEnabled', 'owlEnabled', 'cloverEnabled', 'millEnabled', 'furyMode', 'inventoryMode', 'inventoryRules', 'bagThreshold', 'bagFillPercent', 'bagPowerLimit', 'huntMode', 'upgrade', 'bestiaryEnabled', 'eventsEnabled', 'streamChestEnabled',
+              'farmImprovement', 'clearPhase', 'raidEnabled', 'liveWordEnabled', 'tierEnabled', 'tierSelections', 'recoveryEnabled', 'resetTierAttempts'].includes(k)) });
           if (previous !== inventoryMode(store.get(id))) monitor.resetBags(id);
           if (changingHunt) {
             const state = monitor.state(id);

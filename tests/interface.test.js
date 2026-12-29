@@ -4,6 +4,7 @@ import { readFile } from 'node:fs/promises';
 import vm from 'node:vm';
 import { gradeCatalog } from '../src/loot.js';
 import { offlineBoard } from '../src/legacy.js';
+import { accountView } from '../src/accounts.js';
 
 class Element {
   constructor(tag = 'div') { this.tag = tag; this.children = []; this.dataset = {}; this.attributes = {}; }
@@ -28,6 +29,7 @@ class Element {
   showModal() { this.open = true; }
   close() { this.open = false; }
   focus() {}
+  scrollIntoView(options) { this.scrollOptions = options; }
   get isConnected() { return true; }
   style = { setProperty() {} };
 }
@@ -52,6 +54,7 @@ test('interface alterna contas e seções sem reconstruir controles a cada atual
     identity: { connected: true, nickname: id, characters: [], tierCatalog: [] } }));
   const calls = [];
   let search;
+  let liveRows = [];
   let failUpdate = false;
   const context = vm.createContext({ document, Intl, Date, Map, Set, JSON, structuredClone, setInterval() {},
     setTimeout: task => { search = task; }, clearTimeout() {},
@@ -60,6 +63,7 @@ test('interface alterna contas e seções sem reconstruir controles a cada atual
       onUpdate() {},
       request: async (route, body) => {
         calls.push(route);
+        if (route === 'history/live') return liveRows;
         if (route === 'accounts/b/legacy' && body.action === 'priorities') {
           accounts[1].legacyPriorities = structuredClone(body.priorities);
           return { ok: true };
@@ -99,43 +103,32 @@ test('interface alterna contas e seções sem reconstruir controles a cada atual
   };
   await vm.runInContext('refresh()', context);
   assert.equal(nodes.get('#accounts').children[0], panel);
-  const indicator = panel.children.find(item => item.className === 'hunt-indicator');
+  const indicator = nodes.get('#account-analyzer').children[0];
   const descendants = node => [node, ...(node.children || []).flatMap(descendants)];
-  const byClass = name => descendants(indicator).filter(node => node.className === name);
-  assert.equal(byClass('analyzer-metric').length, 3);
-  assert.equal(byClass('analyzer-metric')[0].children[1].textContent, '5.000');
-  const averages = byClass('analyzer-average');
-  assert.equal(averages.length, 4);
-  assert.equal(averages[0].children[1].textContent, '5.520');
-  assert.equal(averages[3].children[1].textContent, '12');
-  const hunts = accounts[0].identity.hunts;
+  assert.equal(indicator.className, 'account-analyzer');
+  const values = () => descendants(indicator).filter(node => node.tag === 'strong').map(node => node.textContent);
+  assert.deepEqual(values(), ['5.000', '5.520', '4.500', '4.800', '25', '30']);
   accounts[0].identity.berserk = 2;
-  Object.assign(hunts, { berserk: 2, berserkRemaining: '59:00', dps: 450,
-    fury: { duration: 13, cooldown: 68.82, remaining: 8, dps: 720 } });
-  hunts.exp.combinedRate = 9000;
   await vm.runInContext('refresh()', context);
-  const details = byClass('analyzer-context')[0].children;
   assert.equal(rootClasses.has('berserk-mode'), true);
-  assert.match(details[1].textContent, /Berserk \+ Fúria · 8 s restantes · 720 DPS · 9.000 XP\/min/);
-  hunts.fury.remaining = 0;
-  await vm.runInContext('refresh()', context);
-  assert.equal(details[1].textContent, '');
-  accounts[0].identity.berserk = hunts.berserk = 1;
+  accounts[0].identity.berserk = 1;
   await vm.runInContext('refresh()', context);
   assert.equal(rootClasses.has('berserk-mode'), false);
-  assert.deepEqual(byClass('hunt-rate').map(row => row.children[1].children[1].children[0].textContent),
-    ['Episódio 7 · Fase 6', 'Episódio 5 · Fase 1', 'Episódio 2 · Fase 2']);
-  accounts[0].identity.improvement = { remaining: 9 };
+  accounts[0].huntMode = 'bag';
   accounts[0].owlEnabled = true;
   accounts[0].identity.owl = { available: true, seconds: 10500, price: 56000 };
+  accounts[0].identity.clover = { available: true, seconds: 0, price: 56000 };
+  accounts[0].cloverEnabled = true;
   await vm.runInContext('refresh()', context);
-  assert.match(indicator.lastElementChild.textContent, /2h 55min · Compra automática · 56.000 moedas/);
-  accounts[0].huntMode = 'bag';
-  await vm.runInContext('refresh()', context);
-  assert.match(nodes.get('#accounts').children[0].children[2].lastElementChild.textContent, /Compras pausadas em Por Bag/);
+  const blessings = nodes.get('#account-analyzer').children[0].children.slice(-3);
+  assert.match(blessings[0].textContent, /Coruja.*clear com Sustain/);
+  assert.match(blessings[1].textContent, /Trevo.*clear com Sustain/);
   accounts[0].huntMode = 'off';
   await vm.runInContext('refresh()', context);
+  assert.match(nodes.get('#account-analyzer').children[0].children.at(-3).textContent, /clear com Sustain/);
   assert.equal(vm.runInContext('phaseLabel(12, 5)', context), 'Episódio 3 · Fase 2');
+  assert.match(vm.runInContext("terminalLine({ type: 'action', action: 'bags_drop', details: { bagId: 41927, items: [{ name: 'Cobra Hood', power: 4500, slots: 2 }] } })", context),
+    /Bag #41927 · Itens · Cobra Hood · 4.500 de poder · 2 slots/);
   assert.match(vm.runInContext("terminalLine({ type: 'action', action: 'bags_improvement', details: { phase: 114, perEpisode: 10, remaining: 1, available: true } })", context),
     /Contador de melhoria.*Episódio 12 · Fase 4.*Falta 1 bag/);
   assert.match(vm.runInContext("terminalLine({ type: 'action', action: 'hunt_exp', details: { phase: 10, perEpisode: 5 } })", context),
@@ -145,12 +138,37 @@ test('interface alterna contas e seções sem reconstruir controles a cada atual
   assert.doesNotMatch(vm.runInContext("terminalLine({ type: 'action', action: 'live_word', status: 'errou', details: { text: 'Teste', elapsed: 100, points: 0 } })", context),
     /pontos/);
   nodes.get('#accounts').children[0].children[1].children[1].onclick();
-  const hunt = nodes.get('#accounts').children[0].children[3].children[0];
-  assert.deepEqual(hunt.children[1].children.map(choice => choice.textContent), ['Por EXP', 'Por Gold', 'Por Bag', 'Por Bestiário', 'Por Melhoria', 'Baús X-10']);
+  const hunt = nodes.get('#accounts').children[0].children[2].children[0];
+  assert.deepEqual(hunt.children[1].children.map(choice => choice.textContent), ['Hunt por XP', 'Hunt por Gold', 'Hunt por Bag', 'Por Bestiário', 'Por Melhoria', 'Baús X-10']);
+  assert.equal(hunt.lastElementChild.querySelector('input').type, 'checkbox');
+  context.restoredAccount = accountView({ ...accounts[0], farmImprovement: true, clearPhase: 'won' },
+    { farmImprovement: { active: true, status: 'Aguardando bag' } });
+  const restoredPhaseCard = vm.runInContext('farmImprovementSetting(restoredAccount)', context);
+  assert.deepEqual(descendants(restoredPhaseCard).filter(node => node.tag === 'input').map(input => input.checked), [false, true]);
+  const phaseCard = vm.runInContext("farmImprovementSetting({ ...currentAccount, farmImprovement: true, clearPhase: 'latest' })", context);
+  const phaseChecks = descendants(phaseCard).filter(node => node.tag === 'input');
+  assert.equal(phaseChecks.length, 2);
+  assert.deepEqual(phaseChecks.map(input => input.checked), [true, false]);
+  phaseChecks[1].checked = true;
+  const switching = phaseChecks[1].onchange();
+  assert.deepEqual(phaseChecks.map(input => input.checked), [false, true]);
+  assert.equal(phaseChecks.some(input => input.disabled), false);
+  await switching;
+  phaseChecks[0].checked = true;
+  await phaseChecks[0].onchange();
+  assert.deepEqual(phaseChecks.map(input => input.checked), [true, false]);
+  phaseChecks[1].checked = true;
+  await phaseChecks[1].onchange();
+  phaseChecks[1].checked = false;
+  await phaseChecks[1].onchange();
+  assert.deepEqual(phaseChecks.map(input => input.checked), [false, false]);
+  assert.equal(phaseCard.lastElementChild.tag, 'p');
   hunt.children[1].children[1].onclick();
-  assert.equal(hunt.lastElementChild.lastElementChild.textContent, 'Ativar Por Gold');
+  assert.equal(hunt.lastElementChild.querySelector('input').type, 'checkbox');
+  assert.equal(hunt.lastElementChild.lastElementChild.textContent, 'Ativar Hunt por Gold');
   hunt.children[1].children[2].onclick();
-  assert.equal(hunt.lastElementChild.lastElementChild.textContent, 'Ativar Por Bag');
+  assert.equal(hunt.lastElementChild.querySelector('input'), null);
+  assert.equal(hunt.lastElementChild.lastElementChild.textContent, 'Ativar Hunt por Bag');
   hunt.children[1].children[3].onclick();
   assert.equal(hunt.lastElementChild.lastElementChild.textContent, 'Ativar Por Bestiário');
   assert.equal(hunt.lastElementChild.querySelector('input'), null);
@@ -179,7 +197,7 @@ test('interface alterna contas e seções sem reconstruir controles a cada atual
   assert.equal(upgrade.children[6].children[5].value, '8-3');
   nodes.get('#account-nav').children[1].onclick();
   assert.notEqual(nodes.get('#accounts').children[0], panel);
-  assert.equal(nodes.get('#accounts').children[0].children[2].children[0].children[0].children[1].textContent, 'Aguardando dados do jogo');
+  assert.equal(nodes.get('#account-analyzer').children[0].children[1].textContent, 'Aguardando jogo');
   const tabs = nodes.get('#accounts').children[0].children[1];
   tabs.children[2].onclick();
   assert.equal(tabs.children[2].textContent, 'Personagens');
@@ -188,7 +206,7 @@ test('interface alterna contas e seções sem reconstruir controles a cada atual
   await vm.runInContext("openBrowser('b')", context);
   assert.equal(calls.at(-1), 'accounts/b/open');
   tabs.children[1].onclick();
-  const nextHunt = nodes.get('#accounts').children[0].children[3].children[0];
+  const nextHunt = nodes.get('#accounts').children[0].children[2].children[0];
   nextHunt.children[1].children[4].onclick();
   const settings = nextHunt.querySelector('form');
   settings.children[0].lastElementChild.value = ' Wand of Defiance ';
@@ -197,7 +215,7 @@ test('interface alterna contas e seções sem reconstruir controles a cada atual
   assert.equal(accounts[1].huntMode, 'upgrade');
   assert.deepEqual(accounts[1].upgrade, { food: 'Wand of Defiance', target: 'Cobra Wand' });
   assert.equal(accounts[0].huntMode, 'off');
-  const activeHunt = nodes.get('#accounts').children[0].children[3].children[0];
+  const activeHunt = nodes.get('#accounts').children[0].children[2].children[0];
   const activeForm = activeHunt.querySelector('form');
   assert.equal(activeForm.lastElementChild.textContent, 'Salvar alterações');
   activeForm.children[2].lastElementChild.value = '6-4';
@@ -334,10 +352,38 @@ test('interface alterna contas e seções sem reconstruir controles a cada atual
   cards = explorer.children.find(node => node.className === 'loot-grid').children;
   assert.equal(cards[0].attributes['aria-pressed'], 'false');
   assert.equal(cards[1].attributes['aria-pressed'], 'true');
-  document.querySelector('#jump-terminal').onclick();
+  await document.querySelector('#jump-terminal').onclick();
   assert.equal(document.querySelector('.terminal').hidden, false);
   assert.equal(vm.runInContext('activeTab', context), 'logs');
   assert.equal(nodes.get('#accounts').children[0].children[1].children.at(-1).textContent, 'Logs');
+  const terminal = document.querySelector('#terminal-output');
+  const follow = document.querySelector('#terminal-follow');
+  Object.assign(terminal, { clientHeight: 100, scrollHeight: 400, scrollTop: 300 });
+  terminal.onscroll();
+  assert.equal(follow.checked, true);
+  terminal.scrollTop = 140;
+  terminal.onscroll();
+  assert.equal(follow.checked, false);
+  liveRows = [
+    { id: '1', accountId: 'a', account: 'Hespert', at: '2026-12-29T10:59:57Z', type: 'clear', phase: 76 },
+    { id: '2', accountId: 'a', account: 'Hespert', at: '2026-12-29T11:00:12Z', type: 'clear', phase: 131 }
+  ];
+  await vm.runInContext('refreshTerminal()', context);
+  assert.equal(terminal.scrollTop, 140);
+  assert.match(terminal.children[0].textContent, /Episódio 8 · Fase 6/);
+  assert.match(terminal.lastElementChild.textContent, /Episódio 14 · Fase 1/);
+  await document.querySelector('#jump-terminal').onclick();
+  assert.equal(follow.checked, true);
+  assert.equal(terminal.scrollTop, terminal.scrollHeight);
+  assert.equal(terminal.scrollOptions.block, 'end');
+  terminal.scrollTop = 140;
+  terminal.onscroll();
+  await nodes.get('#accounts').children[0].children[1].children.at(-1).onclick();
+  assert.equal(follow.checked, true);
+  assert.equal(terminal.scrollTop, terminal.scrollHeight);
+  terminal.scrollTop = 300;
+  terminal.onscroll();
+  assert.equal(follow.checked, true);
   nodes.get('#accounts').children[0].children[1].children[1].onclick();
   assert.equal(document.querySelector('.terminal').hidden, true);
 });

@@ -4,13 +4,14 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import vm from 'node:vm';
-import { AccountStore, huntMode } from '../src/accounts.js';
+import { AccountStore, accountView, huntMode } from '../src/accounts.js';
 import { HuntMonitor, HUNT_INTERVAL_MS } from '../src/hunt.js';
 import { FuryMonitor } from '../src/monitor.js';
 import { isGamePage, parseChromeProcess } from '../src/chrome.js';
 import { furyExpression } from '../src/fury.js';
 import { activateFuryExpression } from '../src/fury-action.js';
 import { identityExpression } from '../src/telemetry.js';
+import { buyBlessing } from '../src/owl.js';
 import { nextBagStep, bagExpression } from '../src/bags.js';
 import { RecoveryMonitor, RECOVERY_INTERVAL_MS } from '../src/recovery.js';
 
@@ -44,6 +45,7 @@ test('cadastro persiste contas e preferências', async () => {
     await store.update(account.id, { furyEnabled: false, displayName: 'Renomeada' });
     await store.update(account.id, { bagThreshold: 35 });
     await store.update(account.id, { bagFillPercent: 75 });
+    await store.update(account.id, { bagPowerLimit: 4500 });
     await store.update(account.id, { inventoryMode: 'sell' });
     const priorities = [['dano', 'xp'], [], ['sorte'], ['slot']];
     await store.saveLegacyPriorities(account.id, priorities);
@@ -63,6 +65,22 @@ test('cadastro persiste contas e preferências', async () => {
       inventoryRules: { sell: { allow: [grade], deny: [grade], tier10: false } }
     }));
     for (const huntMode of ['bag', 'gold', 'exp']) await store.update(account.id, { huntMode });
+    await assert.rejects(store.update(account.id, { farmImprovement: 'true' }));
+    await assert.rejects(store.update(account.id, { clearPhase: 'both' }));
+    await store.update(account.id, { farmImprovement: true, clearPhase: 'won', cloverEnabled: true });
+    const farm = (await new AccountStore(directory).load()).get(account.id);
+    assert.equal(farm.farmImprovement, true);
+    assert.equal(farm.clearPhase, 'won');
+    assert.equal(farm.cloverEnabled, true);
+    const view = accountView({ ...farm, bridgeToken: 'secret' }, {
+      farmImprovement: { active: true, status: 'Aguardando bag' }, identity: { connected: true }
+    });
+    assert.equal(view.farmImprovement, true);
+    assert.equal(view.clearPhase, 'won');
+    assert.equal(view.farmImprovementRuntime.status, 'Aguardando bag');
+    assert.equal(view.identity.connected, true);
+    assert.equal('bridgeToken' in view, false);
+    assert.equal(accountView({ ...farm, farmImprovement: false }, { farmImprovement: { active: true } }).farmImprovement, false);
     await assert.rejects(store.update(account.id, { huntMode: 'loot' }));
     await assert.rejects(store.update(account.id, { huntMode: 'upgrade' }));
     await assert.rejects(store.update(account.id, { upgrade: { food: 'Cobra Wand', target: ' ' } }));
@@ -86,11 +104,16 @@ test('cadastro persiste contas e preferências', async () => {
     await assert.rejects(store.update(account.id, { bagFillPercent: 0 }));
     await assert.rejects(store.update(account.id, { bagFillPercent: 101 }));
     await assert.rejects(store.update(account.id, { bagFillPercent: 50.5 }));
+    for (const bagPowerLimit of [-1, 1.5, '4500'])
+      await assert.rejects(store.update(account.id, { bagPowerLimit }));
     const restored = await new AccountStore(directory).load();
     assert.equal(restored.get(account.id).displayName, 'Renomeada');
     assert.equal(restored.get(account.id).furyEnabled, false);
     assert.equal(restored.get(account.id).bagThreshold, 35);
     assert.equal(restored.get(account.id).bagFillPercent, 75);
+    assert.equal(restored.get(account.id).bagPowerLimit, 4500);
+    await restored.update(account.id, { bagPowerLimit: null });
+    assert.equal(restored.get(account.id).bagPowerLimit, null);
     assert.equal(restored.get(account.id).inventoryMode, 'sell');
     assert.deepEqual(restored.get(account.id).legacyPriorities, priorities);
     await restored.saveLegacyPriorities(account.id, [[], [], [], []]);
@@ -104,69 +127,44 @@ test('cadastro persiste contas e preferências', async () => {
   } finally { await rm(directory, { recursive: true, force: true }); }
 });
 
-test('renova a Coruja até o limite e pausa as compras em Por Bag', async () => {
-  const account = { gameNickname: 'Conta', huntMode: 'bag', owlEnabled: true };
-  const owl = { id: 'xp', pode: true, resta_s: 0, preco: 56000 };
-  const game = {
-    e: { conta: { moedas: 553000 }, bencaos: { xp: 0 } },
-    v: { bencaos: { aberta: true, dura_s: 3600, teto_s: 14400, lista: [{ id: 'sorte', pode: true }, owl] } },
-    cmd(payload) {
-      assert.equal(payload.tipo, 'comprar_bencao');
-      assert.equal(payload.id, 'xp');
-      this.e.conta.moedas -= owl.preco;
-      this.e.bencaos.xp += 3600;
-      owl.resta_s = this.e.bencaos.xp;
-      owl.pode = owl.resta_s < 14400;
-      return { pendente: true, quandoChegar: callback => callback({ ok: true,
-        eventos: [{ tipo: 'bencao_comprada', id: 'xp', moedas: owl.preco, resta_s: owl.resta_s }] }) };
-    }
-  };
-  const context = { URL, location: { origin: 'https://rubini.live', pathname: '/jogos/', href: 'https://rubini.live/jogos/' },
-    window: { SITE: { estadoDaSessao: () => ({ logado: true, nick: 'Conta' }) } },
-    document: { querySelectorAll: () => [{ src: '/jogo/jogo.html', contentWindow: { RI: { jogo: game } } }] } };
+test('o monitor registra compras confirmadas das três bênçãos pelo ciclo de melhoria', async () => {
   const history = [];
-  const monitor = new FuryMonitor({ get: () => account }, { action: (...args) => history.push(args) });
-  const state = {};
-  const tick = async () => {
-    state.identity = vm.runInNewContext(identityExpression, context);
-    await monitor.runOwl('a', 'page', state, (_page, expr) => vm.runInNewContext(expr, context));
-  };
-  await tick();
-  assert.equal(game.e.bencaos.xp, 0);
-  account.huntMode = 'off';
-  account.owlEnabled = false;
-  await tick();
-  assert.equal(game.e.bencaos.xp, 0);
-  account.owlEnabled = true;
-  for (const mode of ['off', 'gold', 'bestiary', 'exp']) {
-    account.huntMode = mode;
-    await tick();
+  const monitor = new FuryMonitor({}, { action: (...args) => history.push(args) });
+  const state = { identity: { owl: {}, clover: {}, mill: {} } };
+  for (const key of ['owl', 'clover', 'mill']) {
+    await monitor.recordBlessing('a', state, key, { ok: true, moedas: 56000, seconds: 14400 });
+    assert.equal(state.identity[key].seconds, 14400);
   }
-  assert.equal(game.e.bencaos.xp, 14400);
-  assert.equal(game.e.conta.moedas, 329000);
-  assert.equal(history.length, 4);
-  assert.equal(history.at(-1)[3].seconds, 14400);
-  await tick();
-  assert.equal(history.length, 4);
-  owl.pode = true;
-  await tick();
-  assert.equal(history.length, 4);
-  game.e.bencaos.xp = owl.resta_s = 10500;
-  account.huntMode = 'bag';
-  await tick();
-  assert.equal(game.e.bencaos.xp, 10500);
-  account.huntMode = 'exp';
-  await tick();
-  assert.equal(game.e.bencaos.xp, 14100);
-  game.e.bencaos.xp = owl.resta_s = 0;
-  game.e.conta.moedas = 55999;
-  owl.pode = true;
-  await tick();
-  assert.equal(game.e.bencaos.xp, 0);
-  game.e.conta.moedas = 56000;
-  account.gameNickname = 'Outra';
-  await tick();
-  assert.equal(game.e.bencaos.xp, 0);
+  assert.deepEqual(history.map(row => row[1]), ['owl', 'clover', 'mill']);
+  assert.equal(history[0][3].moedas, 56000);
+});
+
+test('a compra exige um clear autorizado, a fase de destino e Sustain', async () => {
+  const commands = [];
+  const game = {
+    e: { fase: { atual: 138 }, conta: { moedas: 900000 }, bencaos: { xp: 0, sorte: 0, po: 0 } },
+    v: { fase: { atual: 138 }, bencaos: { aberta: true, dura_s: 3600, teto_s: 14400,
+      lista: ['xp', 'sorte', 'po'].map(id => ({ id, pode: true, preco: 249546, resta_s: 0 })) } },
+    cmd: command => { commands.push(command); return { ok: true }; }
+  };
+  const cycle = { game, phase: 138 };
+  const context = { window: { __rubiniGame: { spending: cycle } }, cycle, sustain: true };
+  const buy = id => vm.runInNewContext('(' + buyBlessing + ')(cycle, "' + id + '", () => sustain)', context);
+  for (const id of ['xp', 'sorte', 'po']) {
+    context.window.__rubiniGame = null;
+    await buy(id);
+    context.window.__rubiniGame = { spending: cycle };
+    game.e.fase.atual = 77;
+    await buy(id);
+    game.e.fase.atual = 138;
+    context.sustain = false;
+    await buy(id);
+    context.sustain = true;
+    game.e.bencaos[id] = 14400;
+    await buy(id);
+    game.e.bencaos[id] = 0;
+  }
+  assert.equal(commands.length, 0);
 });
 
 test('hunts por EXP, Gold e Bag reavaliam a cada minuto e trocam só quando necessário', async () => {
@@ -216,6 +214,10 @@ test('hunts por EXP, Gold e Bag reavaliam a cada minuto e trocam só quando nece
   await tick();
   assert.equal(game.e.fase.atual, 12);
   clock++;
+  state.farmImprovement = { active: true };
+  await tick();
+  assert.equal(game.e.fase.atual, 12);
+  state.farmImprovement.active = false;
   await tick();
   assert.equal(game.e.fase.atual, 4);
   assert.equal(logs.length, 2);

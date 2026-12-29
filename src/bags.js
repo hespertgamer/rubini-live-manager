@@ -34,7 +34,7 @@ export function validInventoryRules(rules) {
 
 // Runs inside the same-origin game frame. All mutations use the game's own commands.
 export async function bagOperation(operation, rules = null, gradeOf = itemGrade,
-  catalogOf = gradeCatalog, upgrade = null, normalizeName = itemName) {
+  catalogOf = gradeCatalog, upgrade = null, normalizeName = itemName, powerLimit = null) {
   if (location.origin !== 'https://rubini.live' || !/^\/jogos\/?$/.test(location.pathname))
     return { ok: false, reason: 'Origem inválida.' };
   const frame = [...document.querySelectorAll('iframe')].find(f => {
@@ -58,6 +58,7 @@ export async function bagOperation(operation, rules = null, gradeOf = itemGrade,
     const raw = new Map(game.e.bolsa.map(item => [item?.id, item]));
     const auxiliary = globalThis.window?.__rubiniUpgrade?.upgradeCycle?.aux;
     const removable = item => item?.tier === 0 && !item.travado && !item.unico &&
+      (powerLimit == null || (Number.isFinite(item.forca) && item.forca <= powerLimit)) &&
       item.id !== auxiliary?.originalId && item.id !== auxiliary?.id;
     const ranks = new Map();
     catalogOf(game).forEach(({ id, name }, index) => {
@@ -152,7 +153,17 @@ export async function bagOperation(operation, rules = null, gradeOf = itemGrade,
   if (operation === 'inspect') return { ok: true, count: queue.length, firstBagId: queue[0]?.id,
     items: Number.isSafeInteger(space?.usadas) ? space.usadas : items.length, full: view.bags.cheia, blocked,
     capacity,
-    eligible: eligible().length, summaryOpen,
+    eligible: eligible().length,
+    powerProtected: (() => {
+      if (powerLimit == null) return 0;
+      const raw = new Map((Array.isArray(game.e.bolsa) ? game.e.bolsa : []).map(item => [item?.id, item]));
+      return items.filter(item => {
+        const power = raw.get(item?.id)?.forca;
+        return (Number.isFinite(item?.forca) && item.forca > powerLimit) ||
+          (Number.isFinite(power) && power > powerLimit);
+      }).length;
+    })(),
+    summaryOpen,
     busy, pendingDismantle, canSkip, opening: opening || canSkip };
   if (game.parado) return { ok: false, reason: 'O jogo está pausado.' };
   if (operation === 'skip') {
@@ -316,17 +327,17 @@ export async function bagOperation(operation, rules = null, gradeOf = itemGrade,
   return { ok: !!result?.ok, reason: result?.motivo || (result?.ok ? null : 'Operação recusada.') };
 }
 
-export const bagExpression = (operation, _tierSelections = [], rules = null, upgrade = null) => {
+export const bagExpression = (operation, _tierSelections = [], rules = null, upgrade = null, powerLimit = null) => {
   const call = '(' + bagOperation.toString() + ')(' +
     [operation, rules].map(value => JSON.stringify(value)).join(',') + ',(' +
     itemGrade.toString() + '),(' + gradeCatalog.toString() + '),' + JSON.stringify(upgrade) +
-    ',(' + itemName.toString() + '))';
+    ',(' + itemName.toString() + '),' + JSON.stringify(powerLimit) + ')';
   if (operation === 'inspect') return call;
   return `(async () => {
     const watcher = globalThis.__rubiniGame || globalThis.window?.__rubiniGame;
     const upgrade = globalThis.window?.__rubiniUpgrade;
-    if (watcher?.tierPending || upgrade?.upgradePending || upgrade?.skillPending || watcher?.inventoryBusy ||
-        (upgrade && !${JSON.stringify(!!upgrade)}))
+    if (watcher?.tierPending || watcher?.purchasePending || upgrade?.upgradePending || upgrade?.skillPending || watcher?.inventoryBusy ||
+        (upgrade && !upgrade.upgrade?.farmMode && !${JSON.stringify(!!upgrade)}))
       return { tierPending: true };
     if (!watcher) return ${call};
     watcher.inventoryBusy = true;

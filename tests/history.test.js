@@ -59,7 +59,7 @@ test('registra os itens da bag garantida na fila ou quando ela é aberta', () =>
   const listeners = [], game = {
     N: { fases: { por_regiao: 10 }, bag: { melhora_garantida_depois_de: 18 } },
     config: { itens: { itens: [{ id: 'blister', nome: 'Enchanted Blister Ring' }, { id: 'blue', nome: 'Ring of Blue Plasma' }] } },
-    e: { bags_sem_melhora: 0, bags: [{ id: 1, itens: [{ base: 'blister' }] }] }
+    e: { bags_sem_melhora: 0, bags: [{ id: 1, itens: [{ base: 'blister', forca: 4500, slots: 2 }] }] }
   };
   const frame = { src: '/jogo/jogo.html', contentWindow: { RI: { jogo: game, ouvintesDeEvento: listeners } } };
   const context = { URL, Date, Math, setTimeout: () => 1, clearTimeout() {},
@@ -70,13 +70,16 @@ test('registra os itens da bag garantida na fila ou quando ela é aberta', () =>
   peek();
   const emit = event => listeners[0](event, false, game);
   emit({ tipo: 'bag', bag: { id: 1, fase: 117, melhora: true } });
-  assert.deepEqual(Array.from(peek().entries[0].details.items), ['Enchanted Blister Ring']);
+  assert.deepEqual({ ...peek().entries[0].details.items[0] },
+    { name: 'Enchanted Blister Ring', power: 4500, slots: 2 });
   emit({ tipo: 'bag', destino: 'aberta_sozinha', bag: { id: 2, fase: 118, melhora: true } });
   emit({ tipo: 'bag_aberta', bag: { id: 2 }, itens: [{ base: 'blue' }] });
   assert.deepEqual(Array.from(peek().entries[1].details.items), ['Ring of Blue Plasma']);
   emit({ tipo: 'bag', bag: { id: 3, fase: 119, melhora: true } });
   const sent = peek();
-  emit({ tipo: 'bag_aberta', bag: { id: 3 }, itens: [{ base: 'blister' }] });
+  emit({ tipo: 'bag_aberta', bag: { id: 3 }, itens: [{ base: 'blister', forca: 5000, slots: 1 }] });
+  assert.deepEqual({ ...peek().entries.at(-1).details.items[0] },
+    { name: 'Enchanted Blister Ring', power: 5000, slots: 1 });
   assert.equal(peek().entries.at(-1).action, 'bags_reveal');
   assert.equal(peek().entries.at(-1).details.bagId, 3);
   vm.runInNewContext(clearHistoryExpression('ack', 'Conta', { session: sent.session, seq: sent.entries.at(-1).seq }), context);

@@ -8,8 +8,7 @@ import { upgradeWatcherExpression } from './upgrade-hunt.js';
 import { identityExpression, gameTelemetryExpression } from './telemetry.js';
 import { bagExpression, nextBagStep, DEFAULT_BAG_THRESHOLD } from './bags.js';
 import { RecoveryMonitor } from './recovery.js';
-import { inventoryMode, huntMode } from './accounts.js';
-import { owlExpression } from './owl.js';
+import { inventoryMode, huntMode, farmImprovementEnabled } from './accounts.js';
 import { HuntMonitor } from './hunt.js';
 import { collectEventExpression } from './events.js';
 import { streamChestExpression } from './stream-chest.js';
@@ -96,11 +95,10 @@ export class FuryMonitor {
         browser, ...await discoverBrowserProfiles(browser)
       })));
       if (scans.every(scan => scan.unavailable)) throw new Error('Não foi possível listar os processos do Chrome e do Edge.');
-      let imported = 0, rubiniPages = 0;
+      let imported = 0;
       for (const { browser, profiles } of scans) {
         for (const profile of profiles) {
           const targets = await inspectProfileTargets(profile, browser);
-          rubiniPages += targets.pages.length;
           for (const page of targets.pages) {
             let identity;
             try { identity = await evaluatePage(page, identityExpression); } catch { continue; }
@@ -111,7 +109,7 @@ export class FuryMonitor {
           }
         }
       }
-      this.discovery = { status: `Busca concluída · ${rubiniPages} aba(s) Rubini no Chrome e no Edge.`, imported };
+      this.discovery = { status: 'Busca concluída.', imported };
     } catch (error) {
       this.discovery = { status: 'Falha na busca: ' + error.message, imported: 0 };
     }
@@ -126,14 +124,16 @@ export class FuryMonitor {
     if (!this.history || !Number.isSafeInteger(remaining) || remaining < 1) return;
     const state = this.state(id);
     const previous = state.lastImprovementCount;
-    const { count, available } = identity.improvement;
-    if (previous === remaining && count === state.lastImprovementRaw && available === state.lastImprovementAvailable) return;
+    const { count, available, consumed } = identity.improvement;
+    if (previous === remaining && count === state.lastImprovementRaw && available === state.lastImprovementAvailable &&
+        consumed === state.lastImprovementConsumed) return;
     const details = { remaining, phase: identity.hunts?.current ?? identity.improvement.phase,
-      perEpisode: identity.perEpisode, count, available };
+      perEpisode: identity.perEpisode, count, available, consumed };
     if (previous != null) details.previous = previous;
     try {
       await this.history.action(id, 'bags_improvement', previous == null ? 'leitura' : 'atualizado', details);
       state.lastImprovementCount = remaining;
+      state.lastImprovementConsumed = consumed;
       state.lastImprovementRaw = count;
       state.lastImprovementAvailable = available;
     } catch (error) { state.historyError = 'Falha ao salvar histórico: ' + error.message; }
@@ -313,33 +313,18 @@ export class FuryMonitor {
     finally { this.historyBusy.delete(id); }
   }
   resetBags(id) { this.bagCycles.delete(id); }
-  async runOwl(id, page, state, evaluate = evaluatePage) {
-    const account = this.store.get(id);
-    if (account.owlEnabled !== true || huntMode(account) === 'bag' || !state.identity?.owl?.available || state.owl?.pending) return;
-    const nickname = account.gameNickname || state.identity.nickname;
-    state.owl = { pending: true };
-    try {
-      const result = await evaluate(page, owlExpression(nickname), { awaitPromise: true, timeout: 20000 });
-      if (!result) return;
-      if (result.ok) {
-        state.identity.owl.seconds = result.seconds;
-        await this.logAction(id, 'owl', 'ok', { moedas: result.moedas, seconds: result.seconds });
-      } else {
-        await this.logAction(id, 'owl', 'recusada', { reason: result.reason });
-      }
-    } catch (error) {
-      await this.logAction(id, 'owl', 'incerta', { reason: error.message });
-    } finally {
-      delete state.owl;
+  async recordBlessing(id, state, key, result) {
+    if (result.ok) {
+      if (state.identity?.[key]) state.identity[key].seconds = result.seconds;
+      await this.logAction(id, key, 'ok', { moedas: result.moedas, seconds: result.seconds });
+    } else {
+      await this.logAction(id, key, result.uncertain ? 'incerta' : 'recusada', { reason: result.reason });
     }
   }
   async runBags(id, page, account, state) {
     const mode = inventoryMode(account);
     const fillPercent = account.bagFillPercent;
-    if (mode === 'off') {
-      state.bags = { status: 'Automação de bags desativada.' };
-      return;
-    }
+    const powerLimit = account.bagPowerLimit;
     let cycle = this.bagCycles.get(id);
     if (!cycle) { cycle = { phase: 'idle', halted: false }; this.bagCycles.set(id, cycle); }
     let attemptedAction = null;
@@ -349,7 +334,12 @@ export class FuryMonitor {
         throw new Error('A animação demorou além do esperado. Revise a abertura.');
       const rules = account.inventoryRules?.[mode];
       const upgrade = huntMode(account) === 'upgrade' ? account.upgrade : null;
-      inventory = await evaluatePage(page, bagExpression('inspect', [], rules, upgrade), { awaitPromise: true });
+      inventory = await evaluatePage(page, bagExpression('inspect', [], rules, upgrade, powerLimit), { awaitPromise: true });
+      const counts = inventory?.ok ? { powerProtected: inventory.powerProtected, eligible: inventory.eligible } : {};
+      if (mode === 'off') {
+        state.bags = { status: 'Automação de bags desativada.', ...counts };
+        return;
+      }
       if (cycle.halted) {
         state.bags = { status: cycle.error, halted: true }; return;
       }
@@ -363,9 +353,10 @@ export class FuryMonitor {
         }
         delete cycle.retryOpen;
       }
-      const step = nextBagStep(cycle, inventory, account.bagThreshold ?? DEFAULT_BAG_THRESHOLD, mode, !!upgrade,
+      const step = nextBagStep(cycle, inventory, account.bagThreshold ?? DEFAULT_BAG_THRESHOLD, mode,
+        !!upgrade || !!state.farmImprovement,
         fillPercent);
-      state.bags = { status: step.status, count: inventory.count ?? null };
+      state.bags = { status: step.status, count: inventory.count ?? null, ...counts };
       if (step.action === 'advance') {
         cycle.phase = step.phase;
         return;
@@ -373,10 +364,11 @@ export class FuryMonitor {
       if (step.action === 'wait') return;
       const current = this.store.get(id);
       if (inventoryMode(current) !== mode || current.inventoryRules?.[mode] !== rules ||
-          current.bagFillPercent !== fillPercent ||
+          current.bagFillPercent !== fillPercent || current.bagPowerLimit !== powerLimit ||
           (huntMode(current) === 'upgrade' ? current.upgrade : null) !== upgrade) return;
       attemptedAction = step.action;
-      const result = await evaluatePage(page, bagExpression(step.action, [], rules, upgrade), { awaitPromise: true, timeout: 32000 });
+      const result = await evaluatePage(page, bagExpression(step.action, [], rules, upgrade, powerLimit),
+        { awaitPromise: true, timeout: 32000 });
       if (result?.tierPending) return;
       if (result?.waitingForBatch) {
         state.bags.status = 'Aguardando disponibilidade de Abrir todas.';
@@ -438,8 +430,13 @@ export class FuryMonitor {
     const account = this.store.get(id);
     const state = this.state(id);
     const selections = account.tierEnabled && !this.removing.has(id) ? account.tierSelections : [];
-    const upgrade = huntMode(account) === 'upgrade' && !this.removing.has(id) ? account.upgrade : null;
-    const settings = { selections, reset, attempts: account.tierAttempts || [],
+    const mode = huntMode(account);
+    const farm = farmImprovementEnabled(account);
+    const clearPhase = account.clearPhase ?? 'latest';
+    const upgrade = this.removing.has(id) ? null : mode === 'upgrade' ? account.upgrade : farm ? { farmMode: mode, clearPhase } : null;
+    const blessings = this.removing.has(id) ? [] : [['owl', 'xp'], ['clover', 'sorte'], ['mill', 'po']]
+      .filter(([key]) => account[key + 'Enabled'] === true);
+    const settings = { selections, blessings, clearPhase, reset, attempts: account.tierAttempts || [],
       enabled: account.furyEnabled && !this.removing.has(id),
       raidEnabled: account.raidEnabled && !this.removing.has(id),
       mode: account.furyMode || 'all', nickname: state.identity?.nickname?.toLowerCase() };
@@ -449,12 +446,20 @@ export class FuryMonitor {
         this.tierMigrated.add(id);
         settings.attempts = account.tierAttempts || [];
       }
-      if (upgrade || state.hunt?.mode === 'upgrade') {
+      if (upgrade || state.hunt?.mode === 'upgrade' || state.farmImprovement) {
         const status = await evaluatePage(page, upgradeWatcherExpression(upgrade, settings.nickname))
-          .catch(error => 'Melhoria · ' + error.message);
-        if (upgrade) state.hunt = { mode: 'upgrade', status };
+          .catch(error => upgrade?.farmMode ? { active: true, status: error.message } : 'Melhoria · ' + error.message);
+        if (upgrade?.farmMode) {
+          state.farmImprovement = { active: status?.active, status: status?.status };
+        } else {
+          if (state.farmImprovement?.active) delete state.hunt;
+          delete state.farmImprovement;
+          if (upgrade) state.hunt = { mode: 'upgrade', status };
+        }
       }
       const result = await evaluatePage(page, combatExpression(settings));
+      for (const purchase of result.purchases || [])
+        await this.recordBlessing(id, state, purchase.key, purchase);
       state.raidStatus = settings.raidEnabled ? result.raidStatus : null;
       for (const entry of result.raidResults) {
         await this.logAction(id, 'raid', entry.confirmed ? 'confirmada' : 'sem confirmação', { raid: entry.id });
@@ -488,7 +493,7 @@ export class FuryMonitor {
     } catch (error) {
       state.status = 'Monitor · ' + error.message;
       if (settings.raidEnabled) state.raidStatus = state.status;
-      if (upgrade) state.hunt = { mode: 'upgrade', status: state.status };
+      if (upgrade && !upgrade.farmMode) state.hunt = { mode: 'upgrade', status: state.status };
       if (selections?.length) state.tier = { ...state.tier, status: state.status };
     }
   }
@@ -498,7 +503,7 @@ export class FuryMonitor {
     if (page) {
       this.background.release(page);
       void evaluatePage(page, combatExpression({ enabled: false })).catch(() => {});
-      if (this.state(id).hunt?.mode === 'upgrade')
+      if (this.state(id).hunt?.mode === 'upgrade' || this.state(id).farmImprovement)
         void evaluatePage(page, upgradeWatcherExpression(null)).catch(() => {});
     }
     this.eventPages.delete(id);
@@ -651,7 +656,6 @@ export class FuryMonitor {
       if (!identity?.connected) { state.status = 'Aguardando login'; return; }
       void this.collectClears(id, page, identity.nickname);
       void this.hunt.tick(id, page, this.store.get(id), state);
-      await this.runOwl(id, page, state);
       if (!this.bagBusy.has(id)) {
         this.bagBusy.add(id);
         void this.runBags(id, page, this.store.get(id), state)

@@ -47,14 +47,17 @@ export function readGameIdentity(frame) {
   }));
   const counter = improvementCounter(game || {}, game?.e, game?.v);
   if (counter) identity.improvement = { remaining: counter.faltam, phase: game.e?.fase?.atual,
+    consumed: counter.consumed === true,
     count: game.e?.bags_sem_melhora, available: counter.vale,
     easy: game.v?.bags?.melhora_garantida?.fase_facil === true };
   const legacy = readLegacy(game);
   if (legacy) identity.legacy = legacy;
   const shop = game?.v?.bencaos;
-  const owl = shop?.lista?.find(item => item.id === 'xp');
-  if (owl) identity.owl = { available: shop.aberta && owl.pode === true, seconds: owl.resta_s,
-    price: owl.preco, reason: owl.motivo };
+  for (const [key, id] of [['owl', 'xp'], ['clover', 'sorte'], ['mill', 'po']]) {
+    const blessing = shop?.lista?.find(item => item.id === id);
+    if (blessing) identity[key] = { available: shop.aberta && blessing.pode === true, seconds: blessing.resta_s,
+      price: blessing.preco, reason: blessing.motivo };
+  }
   if (Number.isSafeInteger(game?.N?.fases?.por_regiao)) identity.perEpisode = game.N.fases.por_regiao;
   if (Number.isSafeInteger(game?.e?.fase?.maxima)) identity.maximum = game.e.fase.maxima;
   const motor = frame?.contentWindow?.MotorRubiniIdle;

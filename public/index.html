@@ -14,7 +14,11 @@
   <header class="app-header">
     <div class="brand"><img src="./assets/rubini-logo.svg" alt="Rubini"><span>Live Manager</span>
       <strong class="berserk-badge" role="status">BERSERK</strong></div>
-    <div class="header-tools"><span id="app-version" class="local-badge"></span>
+    <div class="page-heading"><div><p class="eyebrow">CENTRAL DE CONTROLE</p>
+      <h1>Contas e automações</h1></div>
+    </div>
+    <div class="header-tools">
+      <button id="scan" class="secondary" type="button">Buscar sessões</button>
       <button id="update-app" class="secondary" type="button">Verificar atualizações</button>
       <button id="jump-terminal" class="secondary" type="button">Logs</button></div>
   </header>
@@ -23,10 +27,6 @@
     <progress max="100" aria-label="Progresso da atualização"></progress>
   </div>
   <main>
-    <div class="page-heading"><div><p class="eyebrow">CENTRAL DE CONTROLE</p>
-      <h1>Contas e automações</h1><p>Monitore suas sessões e configure cada conta.</p></div>
-      <button id="scan" class="secondary" type="button">Buscar sessões</button>
-    </div>
     <p id="error" role="alert" hidden></p>
     <div class="dashboard">
       <aside class="sidebar" aria-label="Contas">
@@ -35,19 +35,22 @@
         <button id="show-create" class="secondary add-account" type="button">+ Adicionar conta</button>
         <form id="create" hidden><label for="name">Nome da conta</label><input id="name" maxlength="80" required placeholder="Ex. Conta 2">
           <div class="row"><button>Salvar</button><button id="cancel-create" class="secondary" type="button">Cancelar</button></div></form>
-        <p id="discovery-status" role="status">Buscando sessões…</p>
+        <p id="discovery-status" role="status" hidden></p>
+        <div id="account-analyzer"></div>
       </aside>
       <section id="accounts" class="workspace" aria-label="Conta selecionada"></section>
     </div>
     <section class="terminal" aria-label="Logs de atividade" hidden>
-      <header class="card-head"><div><h2>Logs de atividade</h2></div>
+      <header class="card-head">
         <label><input type="checkbox" id="terminal-follow" checked> Acompanhar</label></header>
       <div id="terminal-output" role="log" aria-live="off" tabindex="0"><p>Aguardando registros…</p></div>
     </section>
     <p class="foot">As automações funcionam enquanto o manager estiver aberto.</p>
   </main>
+  <footer class="app-footer"><span id="app-version"></span></footer>
   <dialog id="dialog"><form method="dialog"><h2 id="dialog-title"></h2><input id="dialog-input" maxlength="80"><div class="row"><button value="cancel" class="secondary">Cancelar</button><button value="confirm">Confirmar</button></div></form></dialog>
   <dialog id="inventory-dialog" aria-labelledby="inventory-title"></dialog>
+  <dialog id="inventory-settings" aria-labelledby="inventory-settings-title"></dialog>
   <dialog id="legacy-apply" aria-labelledby="legacy-apply-title"></dialog>
   <dialog id="history-dialog" aria-labelledby="history-title">
     <header class="card-head"><h2 id="history-title">Histórico</h2><button id="history-close" class="secondary" type="button">Fechar</button></header>

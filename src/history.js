@@ -82,14 +82,14 @@ export function clearHistoryBridge(action, nickname, acknowledgement = null) {
   if (!game?.N?.fases || !Array.isArray(ri.ouvintesDeEvento)) return null;
   const key = '__rubiniClearHistory';
   let observer = globalThis[key];
-  if (!observer || observer.game !== game || observer.version !== 4) {
+  if (!observer || observer.game !== game || observer.version !== 5) {
     const previous = observer?.game === game ? observer : null;
     if (observer) {
       clearTimeout(observer.timer);
       const i = observer.listeners.indexOf(observer.listener);
       if (i >= 0) observer.listeners.splice(i, 1);
     }
-    observer = { version: 4, game, listeners: ri.ouvintesDeEvento,
+    observer = { version: 5, game, listeners: ri.ouvintesDeEvento,
       entries: previous?.entries || [], seq: previous?.seq || 0,
       pendingBags: previous?.pendingBags || new Map(),
       lastPeek: previous?.lastPeek || 0,
@@ -98,9 +98,15 @@ export function clearHistoryBridge(action, nickname, acknowledgement = null) {
     observer.listener = (event, remote, current) => {
       if (remote || current !== game || !event) return;
       const now = Date.now();
-      const itemNames = items => (Array.isArray(items) ? items : []).map(item =>
-        item?.nome || game.config?.itens?.itens?.find(base => base.id === item?.base)?.nome || item?.base)
-        .filter(name => typeof name === 'string' && name.length);
+      const bagItems = items => (Array.isArray(items) ? items : []).flatMap(item => {
+        const copy = item?.id != null ? game.e?.bolsa?.find(entry => entry.id === item.id) : null;
+        const name = item?.nome || copy?.nome ||
+          game.config?.itens?.itens?.find(base => base.id === item?.base)?.nome || item?.base;
+        if (typeof name !== 'string' || !name.length) return [];
+        const power = item.forca ?? copy?.forca, slots = item.slots ?? copy?.slots;
+        if (!Number.isFinite(power) && !Number.isSafeInteger(slots)) return [name];
+        return [{ name, power, slots }];
+      });
       const append = entry => {
         observer.entries.push(entry);
         if (observer.entries.length > 5000) observer.entries.shift();
@@ -115,13 +121,14 @@ export function clearHistoryBridge(action, nickname, acknowledgement = null) {
         if (!bag.melhora && !(Number.isSafeInteger(limit) && limit > 0 && count > limit)) return;
         const seq = ++observer.seq;
         const queued = game.e?.bags?.find(b => b.id === bag.id);
-        const names = itemNames(queued?.itens);
+        const items = bagItems(queued?.itens?.length ? queued.itens : bag.itens?.length ? bag.itens : event.itens);
         const entry = { id: observer.session + ':' + seq, seq, at: new Date(now).toISOString(),
           type: 'action', action: 'bags_drop', status: bag.melhora ? 'melhoria confirmada' : 'sem melhoria garantida',
           details: { phase: bag.fase, perEpisode: game.N.fases.por_regiao, bagId: bag.id, count,
-            ...(names.length ? { items: names } : {}) } };
+            ...(items.length ? { items } : {}) } };
         append(entry);
-        if (bag.melhora && !names.length && event.destino !== 'vendida' && bag.id != null) {
+        if (bag.melhora && event.destino !== 'vendida' && bag.id != null &&
+            (!items.length || items.some(item => !Number.isFinite(item.power) || !Number.isSafeInteger(item.slots)))) {
           observer.pendingBags.set(bag.id, entry);
           if (observer.pendingBags.size > 500) observer.pendingBags.delete(observer.pendingBags.keys().next().value);
         }
@@ -130,16 +137,16 @@ export function clearHistoryBridge(action, nickname, acknowledgement = null) {
       if (event.tipo === 'bag_aberta') {
         const pending = observer.pendingBags.get(event.bag?.id);
         if (!pending) return;
-        const names = itemNames(event.itens || event.bag?.itens);
-        if (!names.length) return;
+        const items = bagItems(event.itens?.length ? event.itens : event.bag?.itens);
+        if (!items.length) return;
         observer.pendingBags.delete(event.bag.id);
-        if (observer.entries.includes(pending) && pending.seq > observer.lastPeek) pending.details.items = names;
+        if (observer.entries.includes(pending) && pending.seq > observer.lastPeek) pending.details.items = items;
         else {
           const seq = ++observer.seq;
           append({ id: observer.session + ':' + seq, seq, at: new Date(now).toISOString(),
             type: 'action', action: 'bags_reveal', status: 'itens revelados',
             details: { phase: pending.details.phase, perEpisode: pending.details.perEpisode,
-              bagId: event.bag.id, items: names } });
+              bagId: event.bag.id, items } });
         }
         return;
       }

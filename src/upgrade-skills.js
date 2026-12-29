@@ -17,11 +17,13 @@ export function updateHuntSkills(watcher, cycle, frame, build, destination) {
   cycle.skillCheckAt = now + 1000;
   cycle.skillBuild = build;
   cycle.skillReady = false;
+  cycle.skillError = null;
   const current = () => window.__rubiniUpgrade === watcher && watcher.upgradeCycle === cycle &&
     frame.contentWindow.RI.jogo === game && !game.parado && Date.now() < watcher.expires &&
     window.SITE?.estadoDaSessao?.()?.nick?.trim().toLowerCase() === watcher.nickname;
-  const active = () => current() && cycle.skillBuild === build &&
-    (build === 'hunt-defense' ? cycle.collecting && cycle.drop == null : cycle.phase == null);
+  const active = () => current() && cycle.skillBuild === build && (cycle.settings.farmMode
+    ? cycle.phase != null && (build === 'sustain' ? !cycle.returning : cycle.returning)
+    : build === 'hunt-defense' ? cycle.collecting && cycle.drop == null : cycle.phase == null);
   const cache = cycle.skillPlans ||= new Map();
   const key = huntSkillKey(game, game.e, build);
   const prepare = async (snapshot, type, cacheKey) => {
@@ -40,7 +42,7 @@ export function updateHuntSkills(watcher, cycle, frame, build, destination) {
     const changed = heroes.some(item => Object.keys(item.target).some(name => item.current[name] !== item.target[name]));
     if (changed) {
       const shared = window.__rubiniGame;
-      if (shared?.inventoryBusy || shared?.tierPending || watcher.upgradePending) return;
+      if (shared?.inventoryBusy || shared?.tierPending || shared?.purchasePending || watcher.upgradePending) return;
       watcher.skillPending = true;
       try {
         const result = await applySkillPlan(game, { action: 'apply', plan: {
@@ -59,7 +61,7 @@ export function updateHuntSkills(watcher, cycle, frame, build, destination) {
       return game.e.herois[item.hero].nos[name] === count &&
         (!nodes || nodes.filter(node => node.ligado).length === count);
     }));
-    if (!cycle.skillReady || build !== 'hunt-damage') return;
+    if (!cycle.skillReady || build !== 'hunt-damage' || cycle.settings.farmMode) return;
     // Prepare the defense tree with the destination gear on a detached state.
     const state = JSON.parse(JSON.stringify(game.e));
     const equip = state.herois[cycle.hero].equip;

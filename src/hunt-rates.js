@@ -269,9 +269,15 @@ export function improvementCounter(game, state, view) {
   const display = view?.bags?.melhora_garantida;
   const limit = game.N?.bag?.melhora_garantida_depois_de;
   const count = state?.bags_sem_melhora;
+  const cycle = globalThis.window?.__rubiniUpgrade?.upgradeCycle;
+  const consumed = cycle?.game === game && cycle.consumedImprovement;
   // The game awards the guaranteed improvement on the bag after the limit.
-  if (Number.isSafeInteger(limit) && limit > 0 && Number.isSafeInteger(count) && count >= 0)
-    return { faltam: Math.max(1, limit - count + 1), vale: display?.vale };
-  if (Number.isSafeInteger(display?.faltam) && display.faltam > 0) return display;
-  return null;
+  const counter = Number.isSafeInteger(limit) && limit > 0 && Number.isSafeInteger(count) && count >= 0
+    ? { faltam: Math.max(1, limit - count + 1), vale: display?.vale } : display;
+  if (!Number.isSafeInteger(counter?.faltam) || counter.faltam < 1) return null;
+  if (!consumed) return counter;
+  // A double boss drop can deliver the improvement while the counter still shows 17 or 18.
+  if (counter.faltam <= 2 && count !== 0) return { ...counter, consumed: true };
+  cycle.consumedImprovement = false;
+  return counter;
 }

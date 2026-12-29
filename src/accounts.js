@@ -16,6 +16,19 @@ export function huntMode(account) {
   return account.huntMode ?? (account.bestiaryEnabled ? 'bestiary' : 'off');
 }
 
+export function farmImprovementEnabled(account) {
+  return account.farmImprovement === true && ['gold', 'exp'].includes(huntMode(account));
+}
+
+// Runtime status and saved preferences must have distinct names in the UI.
+export function accountView(account, state = {}) {
+  const { bridgeToken, bestiaryProgress, bestiaryHistory, tierAttempts, tierLegacyRechecked, ...preferences } = account;
+  const { farmImprovement: farmImprovementRuntime, ...runtime } = state;
+  return { ...runtime, ...preferences, huntMode: huntMode(account),
+    clearPhase: account.clearPhase ?? 'latest', farmImprovement: account.farmImprovement === true,
+    farmImprovementRuntime };
+}
+
 export class AccountStore {
   constructor(directory) {
     this.directory = directory;
@@ -106,6 +119,16 @@ export class AccountStore {
     if ('huntMode' in changes && !['off', 'exp', 'gold', 'bag', 'bestiary', 'upgrade', 'chests'].includes(changes.huntMode))
       throw new Error('Modo de hunt inválido.');
     const previousUpgrade = account.upgrade, previousHunt = account.huntMode;
+    const previousFarmImprovement = account.farmImprovement;
+    const previousClearPhase = account.clearPhase;
+    if ('clearPhase' in changes && !['latest', 'won'].includes(changes.clearPhase))
+      throw new Error('Escolha a fase mais alta liberada ou a mais alta vencida.');
+    if ('farmImprovement' in changes && typeof changes.farmImprovement !== 'boolean')
+      throw new Error('Selecione se deseja buscar a bag de melhoria durante o farm.');
+    if ('cloverEnabled' in changes && typeof changes.cloverEnabled !== 'boolean')
+      throw new Error('Selecione se deseja comprar a Bênção do Trevo automaticamente.');
+    if ('millEnabled' in changes && typeof changes.millEnabled !== 'boolean')
+      throw new Error('Selecione se deseja comprar a Bênção do Moinho automaticamente.');
     const upgrade = 'upgrade' in changes || changes.huntMode === 'upgrade'
       ? upgradeSettings('upgrade' in changes ? changes.upgrade : previousUpgrade) : previousUpgrade;
     if ('inventoryMode' in changes && !['off', 'sell', 'dismantle'].includes(changes.inventoryMode))
@@ -116,6 +139,9 @@ export class AccountStore {
       throw new Error('Informe um número inteiro entre 1 e 9999 para as bags.');
     if ('bagFillPercent' in changes && !validBagFillPercent(changes.bagFillPercent))
       throw new Error('Informe um percentual inteiro entre 1 e 100.');
+    if ('bagPowerLimit' in changes && changes.bagPowerLimit !== null &&
+        (!Number.isSafeInteger(changes.bagPowerLimit) || changes.bagPowerLimit < 0))
+      throw new Error('Informe um poder inteiro a partir de zero ou deixe o campo vazio.');
     if ('bagThreshold' in changes) account.bagThreshold = changes.bagThreshold;
     if ('bagFillPercent' in changes) account.bagFillPercent = changes.bagFillPercent;
     if ('displayName' in changes) {
@@ -125,6 +151,8 @@ export class AccountStore {
     }
     if (typeof changes.furyEnabled === 'boolean') account.furyEnabled = changes.furyEnabled;
     if (typeof changes.owlEnabled === 'boolean') account.owlEnabled = changes.owlEnabled;
+    if (typeof changes.cloverEnabled === 'boolean') account.cloverEnabled = changes.cloverEnabled;
+    if (typeof changes.millEnabled === 'boolean') account.millEnabled = changes.millEnabled;
     if (typeof changes.raidEnabled === 'boolean') account.raidEnabled = changes.raidEnabled;
     if ('browser' in changes) account.browser = changes.browser;
     if ('furyMode' in changes) account.furyMode = changes.furyMode;
@@ -142,23 +170,33 @@ export class AccountStore {
       delete account.bestiaryEnabled;
     }
     if ('upgrade' in changes) account.upgrade = upgrade;
+    if ('farmImprovement' in changes) account.farmImprovement = changes.farmImprovement;
+    if ('clearPhase' in changes) account.clearPhase = changes.clearPhase;
     if (typeof changes.eventsEnabled === 'boolean') account.eventsEnabled = changes.eventsEnabled;
     if (typeof changes.streamChestEnabled === 'boolean') account.streamChestEnabled = changes.streamChestEnabled;
     if (typeof changes.liveWordEnabled === 'boolean') account.liveWordEnabled = changes.liveWordEnabled;
     if (typeof changes.tierEnabled === 'boolean') account.tierEnabled = changes.tierEnabled;
     if ('tierSelections' in changes) account.tierSelections = changes.tierSelections;
     const previousRules = account.inventoryRules;
+    const previousPowerLimit = account.bagPowerLimit;
+    if ('bagPowerLimit' in changes) account.bagPowerLimit = changes.bagPowerLimit;
     if ('inventoryRules' in changes) account.inventoryRules = changes.inventoryRules;
     if (changes.resetTierAttempts === true) { account.tierAttempts = []; account.tierLegacyRechecked = []; }
     try {
       await this.save();
     } catch (error) {
+      if ('farmImprovement' in changes && account.farmImprovement === changes.farmImprovement)
+        account.farmImprovement = previousFarmImprovement;
+      if ('clearPhase' in changes && account.clearPhase === changes.clearPhase)
+        account.clearPhase = previousClearPhase;
       if ('upgrade' in changes && account.upgrade === upgrade) {
         account.upgrade = previousUpgrade;
         account.huntMode = previousHunt;
       }
       if ('inventoryRules' in changes && account.inventoryRules === changes.inventoryRules)
         account.inventoryRules = previousRules;
+      if ('bagPowerLimit' in changes && account.bagPowerLimit === changes.bagPowerLimit)
+        account.bagPowerLimit = previousPowerLimit;
       throw error;
     }
     return account;

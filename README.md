@@ -30,9 +30,11 @@ O manager exibe a posição da fase dentro do episódio. Por exemplo, a fase 66 
 
 Na aba **Hunt**, selecione **Por EXP**, **Por Gold** ou **Por Bag** e clique em **Ativar** para o modo escolhido. O manager desliga o avanço automático do jogo, escolhe a fase com maior rendimento para o objetivo e repete a avaliação a cada minuto. A escolha fica salva por conta e a avaliação começa novamente ao abrir o manager. **Por Bestiário** usa a rota de abates descrita abaixo. Só um modo pode ficar ativo por conta. **Desativar hunt** encerra as trocas automáticas do manager.
 
-## Bênção da Coruja
+## Compra de Bênçãos
 
-O manager compra automaticamente a **Bênção da Coruja** com as moedas da conta enquanto o jogo permitir. Cada compra acrescenta uma hora, até o limite de quatro horas. A compra funciona também com a hunt desligada. Em **Por Bag**, o manager pausa as compras. O cartão mostra o tempo restante e o histórico registra os gastos.
+Em **Hunt por XP** ou **Hunt por Gold**, marque **Fase mais alta liberada** ou **Fase mais alta vencida** para buscar a bag de melhoria com Sustain quando faltar uma bag para a garantia. A escolha é salva por conta. Sustain exige Knight, Druid e Sorcerer com 14 pontos cada. Após a melhoria e a conclusão das compras e da forja em andamento, o manager restaura Hunt Dano e volta à fase de origem.
+
+Em **Automações**, Coruja, Trevo e Moinho têm controles independentes. Cada compra acrescenta uma hora, até o limite de quatro horas. Após um clear com Sustain na fase escolhida, o manager compra as bênçãos ativadas e tenta os tiers disponíveis nos espaços selecionados. O clear também pode ser manual, com a Hunt desligada. Desmarcar a opção pausa a busca da bag e mantém a última fase escolhida para os gastos. O cartão mostra o tempo restante e o histórico registra os gastos.
 
 ## Reconexão em manutenção
 

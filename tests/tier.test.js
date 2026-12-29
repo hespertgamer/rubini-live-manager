@@ -4,6 +4,7 @@ import vm from 'node:vm';
 import { tierExpression, tierAttemptKey, validTierSelections } from '../src/tier.js';
 import { bagExpression } from '../src/bags.js';
 import { gameWatcherExpression } from '../src/fury-action.js';
+import { sustain } from '../src/skills.js';
 
 test('Fury e auto tier compartilham a leitura de 50 ms e aguardam a resposta da forja', async () => {
   const f = fixture();
@@ -20,7 +21,9 @@ test('Fury e auto tier compartilham a leitura de 50 ms e aguardam a resposta da 
     if (command.tipo === 'usar_golpe') return { ok: true };
     return { pendente: true, quandoChegar: callback => { resolve = callback; } };
   };
-  const sync = () => vm.runInNewContext(gameWatcherExpression(settings), f.context);
+  const sync = () => {
+    return vm.runInNewContext(gameWatcherExpression(settings), f.context);
+  };
   sync();
   sync();
   assert.equal(timers.length, 1);
@@ -32,6 +35,7 @@ test('Fury e auto tier compartilham a leitura de 50 ms e aguardam a resposta da 
   tick();
   assert.equal(f.commands.length, 1);
   f.context.window.__rubiniGame.inventoryBusy = false;
+  f.clear();
   tick();
   tick();
   assert.equal(f.commands.length, 2);
@@ -55,7 +59,9 @@ test('Fury e auto tier compartilham a leitura de 50 ms e aguardam a resposta da 
 test('repete falhas, espera os dois saldos e para sem cópia ou no tier 10', async () => {
   const f = fixture();
   const settings = { enabled: false, nickname: 'conta', selections: [{ hero: 'Knight', slot: 0 }] };
-  const sync = () => vm.runInNewContext(gameWatcherExpression(settings), f.context);
+  const sync = () => {
+    return vm.runInNewContext(gameWatcherExpression(settings), f.context);
+  };
   f.context.setInterval = () => 1;
   f.context.clearInterval = () => {};
   const balance = f.game.e.conta = { moedas: 40, po: 10 };
@@ -66,10 +72,12 @@ test('repete falhas, espera os dois saldos e para sem cópia ou no tier 10', asy
     return roll(command);
   };
   sync();
+  f.clear();
   const tick = async () => {
     await new Promise(setImmediate);
     return sync();
   };
+  await tick();
   await tick();
   assert.match((await tick()).tierStatus, /moedas e pó/);
   assert.equal(f.commands.length, 2);
@@ -77,6 +85,7 @@ test('repete falhas, espera os dois saldos e para sem cópia ou no tier 10', asy
   await tick();
   assert.equal(f.commands.length, 2);
   balance.po = 5;
+  f.clear();
   await tick();
   assert.equal(f.commands.length, 3);
   balance.moedas = 20;
@@ -86,6 +95,7 @@ test('repete falhas, espera os dois saldos e para sem cópia ou no tier 10', asy
   assert.equal(f.commands.length, 3);
   f.game.v.bolsa.push({ id: 21 });
   f.item.tier = 10;
+  f.clear();
   assert.match((await tick()).tierStatus, /Tier 10/);
   assert.equal(f.commands.length, 3);
 });
@@ -98,14 +108,19 @@ test('recusa por saldo aguarda reposição e resposta incerta não gera gasto re
     f.commands.push(command);
     return f.commands.length === 1 ? { ok: false, motivo: 'sem_po' } : { ok: true };
   };
-  const sync = () => vm.runInNewContext(gameWatcherExpression({
-    nickname: 'conta', selections: [{ hero: 'Knight', slot: 0 }]
-  }), f.context);
+  const sync = () => {
+    return vm.runInNewContext(gameWatcherExpression({
+      nickname: 'conta', selections: [{ hero: 'Knight', slot: 0 }]
+    }), f.context);
+  };
+  sync();
+  f.clear();
   sync();
   await new Promise(setImmediate);
   assert.match(sync().tierStatus, /Aguardando pó/);
   assert.equal(f.commands.length, 1);
   f.game.e.conta.po++;
+  f.clear();
   sync();
   await new Promise(setImmediate);
   sync();
@@ -117,21 +132,69 @@ function fixture() {
     custo_do_tier: { po: 5, moedas: 20 }, chance_do_tier: 0.5 };
   const commands = [];
   const game = { N: { equipamento: { espacos: [{ nome: 'capacete' }] } },
-    e: { herois: { Knight: { equip: [{ id: 10 }] } } },
-    v: { herois: { Knight: { equip: [{ item }] } }, bolsa: [{ id: 20 }, { id: 21 }],
+    e: { fase: { atual: 10, maxima: 10 }, herois: { Knight: { equip: [{ id: 10 }] } } },
+    v: { fase: { atual: 10 }, em_campo: Object.keys(sustain), herois: { Knight: { equip: [{ item }] } }, bolsa: [{ id: 20 }, { id: 21 }],
       bags: { fila: [] } },
     cmd(command) { commands.push(command); return { ok: true, eventos: [{ tipo: 'tier_falhou', id: 10 }] }; } };
   const motor = { gastosDoTier: () => [{ id: 20, marcado: true }, { id: 21, marcado: false }],
     trocasRecomendadas: () => ({ trocas: [] }) };
-  const frame = { src: '/jogo/jogo.html', contentWindow: { RI: { jogo: game,
+  for (const [hero, nos] of Object.entries(sustain)) {
+    game.e.herois[hero] ??= { equip: [] };
+    game.e.herois[hero].nos = { ...nos };
+  }
+  const listeners = [];
+  const frame = { src: '/jogo/jogo.html', contentWindow: { RI: { jogo: game, ouvintesDeEvento: listeners,
     item: { tiraOLote() {}, recomenda() {} }, ouvintesDeComando: [] }, MotorRubiniIdle: motor },
     contentDocument: { querySelector: () => null } };
   const context = { URL, Date, setTimeout, clearTimeout,
     window: { SITE: { estadoDaSessao: () => ({ logado: true, nick: 'Conta' }) } },
     location: { origin: 'https://rubini.live', pathname: '/jogos/', href: 'https://rubini.live/jogos/' },
     document: { querySelectorAll: () => [frame] } };
-  return { game, item, commands, context };
+  const clear = (fase = 10, primeira_vez = false) =>
+    listeners.forEach(listener => listener({ tipo: 'fase_vencida', fase, primeira_vez }, false, game));
+  return { game, item, commands, context, clear };
 }
+
+test('auto tier exige clear com Sustain na fase mais alta, mesmo sem Hunt', () => {
+  const f = fixture();
+  f.context.setInterval = () => 1;
+  const sync = () => vm.runInNewContext(gameWatcherExpression({
+    nickname: 'conta', selections: [{ hero: 'Knight', slot: 0 }]
+  }), f.context);
+  assert.match(sync().tierStatus, /Aguardando/);
+  f.game.e.fase.atual = 9;
+  f.clear(9);
+  sync();
+  f.game.e.fase.atual = 10;
+  f.game.e.herois.Knight.nos = { dano: 1 };
+  f.clear();
+  sync();
+  assert.equal(f.commands.length, 0);
+  f.game.e.herois.Knight.nos = { ...sustain.Knight };
+  f.game.e.fase.maxima = 11;
+  f.clear(10, true);
+  sync();
+  assert.equal(f.commands.length, 1);
+});
+
+test('a fase vencida exige repetir a vitória anterior e exclui a primeira vitória na fase liberada', () => {
+  const f = fixture();
+  f.context.setInterval = () => 1;
+  const sync = () => vm.runInNewContext(gameWatcherExpression({
+    nickname: 'conta', clearPhase: 'won', selections: [{ hero: 'Knight', slot: 0 }]
+  }), f.context);
+  sync();
+  f.clear();
+  sync();
+  assert.equal(f.commands.length, 0);
+  f.game.e.fase.maxima = 11;
+  f.clear(10, true);
+  sync();
+  assert.equal(f.commands.length, 0);
+  f.clear(10);
+  sync();
+  assert.equal(f.commands.length, 1);
+});
 
 test('valida seleções únicas e identifica cada tentativa', () => {
   assert.equal(validTierSelections([{ hero: 'Knight', slot: 0 }]), true);
@@ -300,6 +363,30 @@ test('protege a peça da hunt antes de o ciclo reservar o espaço do personagem'
   const result = await vm.runInNewContext(expression, f.context);
   assert.equal(result.candidates.length, 0);
   assert.match(result.diagnostics[0].reason, /reservada/);
+});
+
+test('protege por poder na venda e no desmanche, inclusive quando a bolsa está desatualizada', async () => {
+  const { game, context } = fixture();
+  const { MotorRubiniIdle: motor } = context.document.querySelectorAll()[0].contentWindow;
+  game.v.bolsa = [4499, 4500, 4501, 100, undefined].map((forca, id) => ({ id, forca, tier: 0, slots: 1 }));
+  game.e.bolsa = game.v.bolsa.map(item => ({ ...item }));
+  game.e.bolsa[3].forca = 5000;
+  motor.previaDaSelecao = (_n, _c, _state, { ids }) => ({ ok: true, ids });
+  const batches = [];
+  game.cmd = ({ ids }) => {
+    batches.push(Array.from(ids));
+    return { ok: true };
+  };
+  const run = (action, limit) => vm.runInNewContext(bagExpression(action, [], null, null, limit), context);
+  const counts = await run('inspect', 4500);
+  assert.equal(counts.eligible, 2);
+  assert.equal(counts.powerProtected, 2);
+  assert.equal((await run('inspect', null)).powerProtected, 0);
+  for (const action of ['sell', 'dismantle']) assert.equal((await run(action, 4500)).ok, true);
+  assert.deepEqual(batches, [[0, 1], [0, 1]]);
+  assert.equal((await run('inspect', 0)).eligible, 0);
+  assert.equal((await run('inspect', null)).eligible, 5);
+  assert.equal((await run('inspect')).eligible, 5);
 });
 
 test('protege 3 slots e só libera a cópia de 2 slots quando há outra superior do mesmo modelo', async () => {

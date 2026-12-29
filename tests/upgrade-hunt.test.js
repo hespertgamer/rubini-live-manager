@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import vm from 'node:vm';
 import { upgradeWatcherExpression, upgradeAuxCandidates, upgradeAuxFits } from '../src/upgrade-hunt.js';
 import { gameWatcherExpression } from '../src/fury-action.js';
+import { sustain } from '../src/skills.js';
 
 function fixture(slot = 0) {
   const item = (id, nome) => ({ id, nome, forca: 1500, travado: true, tier: 0, dono: 'Sorcerer', espaco: slot });
@@ -620,6 +621,43 @@ test('a melhoria distribui habilidades de farm, defesa e farm sem trocar a forma
   assert.equal(f.commands.some(c => c.tipo === 'trocar_heroi'), false);
 });
 
+test('duas bags do boss consomem a melhoria no farm antes da atualização do contador', () => {
+  const f = fixture();
+  f.settings.upgrade.farmPhase = '8-6';
+  f.phase.maxima = 131;
+  f.game.N.bag = { melhora_garantida_depois_de: 18 };
+  f.sync();
+  f.tick();
+  f.tick();
+  assert.equal(f.phase.atual, 76);
+  const commands = f.commands.length;
+  f.boss('boss', 0);
+  f.drop({ id: 41926, fase: 76, melhora: false });
+  f.game.e.bags_sem_melhora = 18;
+  f.tick();
+  assert.equal(f.phase.atual, 76);
+  f.drop({ id: 41927, fase: 76, melhora: true });
+  f.tick();
+  f.game.e.bags_sem_melhora = 18;
+  f.tick();
+  assert.match(f.sync().upgradeStatus, /Melhoria recebida no farm/);
+  assert.equal(f.phase.atual, 76);
+  assert.equal(f.commands.length, commands);
+  assert.equal(f.game.e.herois.Sorcerer.equip[0], f.food);
+  f.game.e.bags_sem_melhora = 0;
+  f.tick();
+  f.game.e.bags_sem_melhora = 17;
+  f.tick();
+  assert.equal(f.phase.atual, 76);
+  f.game.e.bags_sem_melhora = 18;
+  f.drop({ id: 41945, fase: 76, melhora: false });
+  f.tick();
+  f.tick();
+  assert.equal(f.phase.atual, 131);
+  f.tick();
+  assert.equal(f.game.e.herois.Sorcerer.equip[0], f.target);
+});
+
 test('usa o contador interno mesmo sem indicador e ignora o valor desatualizado da bolsa', () => {
   const f = fixture();
   f.game.N.bag = { melhora_garantida_depois_de: 18 };
@@ -662,4 +700,277 @@ test('o contador acompanha o limite do jogo e não conta a fila de bags abertas 
   assert.match(f.sync().upgradeStatus, /Faltam 6 bags/);
   f.game.e.bags_sem_melhora = 8;
   assert.match(f.sync().upgradeStatus, /Faltam 5 bags/);
+});
+
+function farmFixture(mode) {
+  const f = fixture();
+  f.settings.upgrade = { farmMode: mode };
+  f.phase.auto = false;
+  f.phase.maxima = 138;
+  f.phase.atual = 77;
+  const { N, e, v } = f.game;
+  const branches = {
+    Knight: ['muralha', 'lamina', 'furia'], Druid: ['cura', 'companheiro', 'terra'],
+    Sorcerer: ['gelo', 'energia', 'fogo']
+  };
+  Object.assign(N, {
+    bag: { melhora_garantida_depois_de: 18 }, equipamento: { espacos: [{}] },
+    arvore: { nos: {}, teto_de_velocidade: 7 }, frenesi: { maximo: 100, multiplicador_cheia: 2 },
+    ondas: { andar_entre_ondas_s: 1 }, heroi: { cura_fora_da_luta_por_s: 0 }
+  });
+  e.frenesi = 0;
+  e.elenco = v.em_campo = Object.keys(branches);
+  for (const [name, [a, b, c]] of Object.entries(branches)) {
+    N.arvore.nos[name] = { [a]: Array(8).fill({}), [b]: Array(6).fill({}), [c]: [{}] };
+    e.herois[name] ??= { equip: [] };
+    e.herois[name].nos = { [a]: 7, [b]: 6, [c]: 1 };
+    v.herois[name] ??= { equip: [] };
+    v.herois[name].pontos = 14;
+  }
+  const stats = dano => ({ dano, velocidade: 1, dano_com_frenesi: 0, vida: 100,
+    passa: 1, cura: 0, cura_fora: 1, andar: 1, moedas: 0 });
+  v.ritmo = { bonus_de_moedas: 0 };
+  v.time = stats(100);
+  f.guarantee.vale = false;
+  v.bags.fila.push({ id: 41, fase: 138, melhora: true });
+  const frame = f.context.document.querySelectorAll()[0];
+  frame.contentWindow.MotorRubiniIdle = {
+    ritmoDaFase: () => ({ segundos_por_fase: 10, ondas: 2, fases: 1 }),
+    timeDe: () => stats(100),
+    juntaOTime: (_n, sheets) => stats(sheets.reduce((sum, sheet) => sum + sheet.dano, 0)),
+    visao: (_n, _config, state) => ({ herois: Object.fromEntries(Object.entries(branches).map(([hero, names]) =>
+      [hero, { stats: stats(100 + state.herois[hero].nos[names[2]]) }])) })
+  };
+  const command = f.game.cmd;
+  f.game.cmd = function (step) {
+    if (!['refazer_arvore', 'gastar_ponto'].includes(step.tipo)) return command.call(this, step);
+    f.commands.push(step);
+    const tree = e.herois[step.vocacao].nos;
+    if (step.tipo === 'refazer_arvore') {
+      for (const key of Object.keys(tree)) tree[key] = 0;
+    } else tree[step.ramo]++;
+    return { ok: true };
+  };
+  f.event = event => f.ri.ouvintesDeEvento.forEach(listener => listener(event, false, f.game));
+  f.settle = async () => {
+    for (let n = 0; n < 30 && f.context.window.__rubiniUpgrade.upgradeCycle.skillBusy; n++)
+      await new Promise(resolve => setTimeout(resolve, 1));
+    f.tick();
+  };
+  return f;
+}
+
+test('XP e Gold usam Sustain na fase máxima e restauram Hunt Dano antes de voltar', async () => {
+  for (const mode of ['gold', 'exp']) {
+    const f = farmFixture(mode);
+    f.sync();
+    assert.equal(f.commands.length, 0);
+    f.game.e.bags_sem_melhora = 18;
+    f.drop({ id: 42, fase: 77 });
+    f.tick();
+    assert.equal(f.phase.atual, 77);
+    assert.equal(f.sync().upgradeStatus.active, true);
+    await f.settle();
+    assert.equal(f.phase.atual, 138);
+    assert.equal(f.game.e.herois.Knight.nos.muralha, 8);
+    f.tick();
+    f.event({ tipo: 'fase_vencida', fase: 137 });
+    f.drop({ id: 44, fase: 138, melhora: true });
+    f.game.e.bags_sem_melhora = 1;
+    f.tick();
+    assert.equal(f.phase.atual, 138);
+    f.tick();
+    await f.settle();
+    assert.equal(f.phase.atual, 77);
+    assert.equal(f.game.e.herois.Knight.nos.furia, 1);
+    assert.equal(f.sync().upgradeStatus.active, false);
+    const moves = f.commands.filter(c => c.tipo === 'ir_para_fase');
+    assert.deepEqual(moves.map(c => c.fase), [138, 77]);
+    assert.equal(f.commands.at(-1).fase, 77);
+    assert.equal(f.commands.some(c => c.tipo === 'equipar'), false);
+  }
+});
+
+test('a opção de fase vencida usa a anterior à máxima, exceto quando o mapa está concluído', async () => {
+  for (const completed of [false, true]) {
+    const f = farmFixture('exp');
+    f.settings.upgrade.clearPhase = 'won';
+    f.phase.venceu_a_ultima = completed;
+    f.game.e.bags_sem_melhora = 18;
+    f.sync();
+    await f.settle();
+    assert.equal(f.phase.atual, completed ? 138 : 137);
+  }
+});
+
+test('trocar a fase durante a busca mantém Sustain e muda apenas de fase', async () => {
+  for (const [from, to, first, next] of [['latest', 'won', 138, 137], ['won', 'latest', 137, 138]]) {
+    const f = farmFixture('exp');
+    f.settings.upgrade.clearPhase = from;
+    f.game.e.bags_sem_melhora = 18;
+    f.sync();
+    await f.settle();
+    f.tick();
+    assert.equal(f.phase.atual, first);
+    const before = f.commands.length;
+    f.settings.upgrade.clearPhase = to;
+    f.sync();
+    f.tick();
+    await f.settle();
+    assert.equal(f.phase.atual, next);
+    assert.deepEqual(structuredClone(f.commands.slice(before)), [{ tipo: 'ir_para_fase', fase: next }]);
+    f.drop({ id: 50, fase: next, melhora: true });
+    f.game.e.bags_sem_melhora = 0;
+    f.event({ tipo: 'fase_vencida', fase: next });
+    f.tick();
+    f.tick();
+    await f.settle();
+    assert.equal(f.phase.atual, 77);
+  }
+});
+
+test('o farm usa o contador acima do limite e reconhece a melhoria natural após um clear', async () => {
+  const f = farmFixture('gold');
+  delete f.game.v.bags.melhora_garantida;
+  f.game.e.bags_sem_melhora = 2369;
+  f.sync();
+  await f.settle();
+  assert.equal(f.phase.atual, 138);
+  f.tick();
+  f.event({ tipo: 'fase_vencida', fase: 138 });
+  f.game.e.bags_sem_melhora = 0;
+  f.drop({ id: 45, fase: 138 });
+  f.tick();
+  f.tick();
+  await f.settle();
+  assert.equal(f.phase.atual, 77);
+});
+
+test('sem árvore disponível ou com fila cheia, mantém o farm sem enviar comandos', () => {
+  const f = farmFixture('exp');
+  f.game.e.bags_sem_melhora = 18;
+  f.game.v.bags.cheia = true;
+  assert.match(f.sync().upgradeStatus.status, /Fila cheia/);
+  f.game.v.bags.cheia = false;
+  delete f.game.N.arvore;
+  const result = f.sync().upgradeStatus;
+  assert.equal(result.active, false);
+  assert.match(result.status, /habilidades/);
+  assert.equal(f.commands.length, 0);
+});
+
+test('reserva os gastos para o clear com Sustain e espera a forja antes de restaurar Hunt Dano', async () => {
+  const f = farmFixture('gold');
+  const { e, v } = f.game;
+  e.conta = { moedas: 1000, po: 100 };
+  e.bencaos = { xp: 10800, sorte: 10800, po: 10800 };
+  v.bencaos = { aberta: true, dura_s: 3600, teto_s: 14400,
+    lista: ['xp', 'sorte', 'po'].map(id => ({ id, pode: true, resta_s: 10800, preco: 200 })) };
+  Object.assign(f.target, { pode_subir_tier: true, proximo_tier: { tier: 1 }, custo_do_tier: { moedas: 100, po: 5 } });
+  f.context.document.querySelectorAll()[0].contentWindow.MotorRubiniIdle.gastosDoTier = () => [{ id: 13, marcado: false }];
+  const combat = () => vm.runInNewContext(gameWatcherExpression({
+    nickname: 'conta', blessings: [['owl', 'xp'], ['clover', 'sorte'], ['mill', 'po']],
+    selections: [{ hero: 'Sorcerer', slot: 0 }]
+  }), f.context);
+  let finish;
+  const command = f.game.cmd;
+  f.game.cmd = function (step) {
+    if (step.tipo === 'comprar_bencao') {
+      f.commands.push(step);
+      const blessing = v.bencaos.lista.find(item => item.id === step.id);
+      e.conta.moedas -= blessing.preco;
+      blessing.resta_s = e.bencaos[step.id] += 3600;
+      return { ok: true };
+    }
+    if (step.tipo === 'subir_tier') {
+      f.commands.push(step);
+      return { pendente: true, quandoChegar: callback => { finish = callback; } };
+    }
+    return command.call(this, step);
+  };
+  f.sync();
+  combat();
+  assert.equal(f.commands.length, 0);
+  e.bags_sem_melhora = 18;
+  f.tick();
+  await f.settle();
+  f.tick();
+  assert.equal(f.commands.at(-1).tipo, 'ir_para_fase');
+  f.event({ tipo: 'fase_vencida', fase: 138 });
+  const purchases = [];
+  for (let n = 0; n < 12; n++) {
+    f.tick();
+    purchases.push(...combat().purchases);
+    await new Promise(setImmediate);
+  }
+  assert.deepEqual(f.commands.slice(-4).map(c => c.id), ['xp', 'sorte', 'po', f.target.id]);
+  assert.equal(f.commands.at(-1).tipo, 'subir_tier');
+  assert.equal(f.phase.atual, 138);
+  assert.equal(e.herois.Knight.nos.muralha, 8);
+  assert.deepEqual(purchases.map(p => p.key), ['owl', 'clover', 'mill']);
+  f.drop({ id: 47, fase: 138, melhora: true });
+  e.bags_sem_melhora = 0;
+  f.target.tier = 1;
+  f.target.pode_subir_tier = false;
+  finish({ ok: true, eventos: [{ tipo: 'tier_subiu', id: f.target.id }] });
+  await new Promise(setImmediate);
+  assert.equal(combat().tierResults[0].outcome, 'tier_subiu');
+  f.tick();
+  f.tick();
+  await f.settle();
+  assert.equal(f.phase.atual, 77);
+  assert.equal(e.herois.Knight.nos.furia, 1);
+});
+
+test('com Hunt desligada, compra somente após clear manual na fase máxima com Sustain e sem bag', async () => {
+  const f = farmFixture('gold');
+  const { e, v } = f.game;
+  const settings = { nickname: 'conta', blessings: [['owl', 'xp'], ['clover', 'sorte'], ['mill', 'po']] };
+  const combat = () => vm.runInNewContext(gameWatcherExpression(settings), f.context);
+  e.conta = { moedas: 900000 };
+  e.bencaos = { xp: 10800, sorte: 10800, po: 10800 };
+  v.bencaos = { aberta: true, dura_s: 3600, teto_s: 14400,
+    lista: ['xp', 'sorte', 'po'].map(id => ({ id, pode: true, resta_s: 10800, preco: 200 })) };
+  f.game.cmd = step => {
+    f.commands.push(step);
+    e.bencaos[step.id] += 3600;
+    return { ok: true };
+  };
+  combat();
+  f.phase.atual = 138;
+  f.event({ tipo: 'fase_vencida', fase: 138 });
+  combat();
+  for (const [hero, nos] of Object.entries(sustain)) e.herois[hero].nos = { ...nos };
+  f.phase.atual = 137;
+  f.event({ tipo: 'fase_vencida', fase: 137 });
+  combat();
+  f.phase.atual = 138;
+  combat();
+  assert.equal(f.commands.length, 0);
+  f.phase.maxima = 139;
+  f.event({ tipo: 'fase_vencida', fase: 138, primeira_vez: true });
+  for (let n = 0; n < 8; n++) {
+    combat();
+    await new Promise(setImmediate);
+  }
+  assert.deepEqual(f.commands.map(c => c.id), ['xp', 'sorte', 'po']);
+  assert.equal(f.phase.atual, 138);
+  assert.equal(f.context.window.__rubiniUpgrade, undefined);
+});
+
+test('uma derrota na fase mais alta restaura Hunt Dano sem gastar', async () => {
+  const f = farmFixture('exp');
+  f.settings.upgrade.owlEnabled = true;
+  f.game.e.bags_sem_melhora = 18;
+  f.sync();
+  await f.settle();
+  f.tick();
+  f.event({ tipo: 'caiu', fase: 138 });
+  f.tick();
+  f.tick();
+  await f.settle();
+  assert.equal(f.phase.atual, 77);
+  assert.equal(f.game.e.herois.Knight.nos.furia, 1);
+  assert.equal(f.commands.some(c => c.tipo === 'comprar_bencao'), false);
+  assert.equal(f.sync().upgradeStatus.active, false);
 });

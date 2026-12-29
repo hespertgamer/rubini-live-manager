@@ -86,7 +86,7 @@ async function openBrowser(id, manual = false) {
     : `O perfil está aberto sem conexão com o manager. Fechar e reabrir este perfil do ${name} com DevTools?`;
   if (await ask(message)) await api(route, { restart: true });
 }
-function setting(account, title, key, description, warning = false) {
+function setting(account, title, key, description, warning = false, compact = false) {
   const box = el('div', null, 'setting'), label = el('label'), check = el('input');
   check.type = 'checkbox'; check.checked = !!account[key];
   check.onchange = () => run(async () => {
@@ -106,8 +106,21 @@ function setting(account, title, key, description, warning = false) {
   label.append(el('span', title, 'setting-title'), check, state);
   const text = el('p', typeof description === 'function' ? '' : description, warning ? 'warning' : '');
   if (typeof description === 'function') live(text, description);
-  box.append(label, text);
+  box.append(label);
+  if (!compact) box.append(text);
   return box;
+}
+function blessingSettings(account) {
+  const card = el('section', null, 'blessing-settings');
+  card.append(el('h3', 'Compra de Bênçãos'));
+  for (const [key, title] of [
+    ['owlEnabled', 'Bênção da Coruja'],
+    ['cloverEnabled', 'Bênção do Trevo'],
+    ['millEnabled', 'Bênção do Moinho']
+  ]) {
+    card.append(setting(account, title, key, '', false, true));
+  }
+  return card;
 }
 function furySetting(account) {
   const box = setting(account, 'Fury automático', 'furyEnabled', a => 'Acionamentos nesta execução: ' + a.clicks);
@@ -411,7 +424,8 @@ function openInventoryRules(account, mode) {
 function bagSetting(account) {
   const mode = account.inventoryMode ?? (account.bagsEnabled ? 'dismantle' : 'off');
   const box = el('div', null, 'setting');
-  const modeLabel = el('label', 'Modo de inventário'), select = el('select');
+  const modeLabel = el('label', null, 'inventory-field'), select = el('select');
+  modeLabel.append(el('span', 'Modo de inventário'));
   select.dataset.inventoryMode = '';
   for (const [value, text] of [['off', 'Desativada'], ['dismantle', 'Desmanchar'], ['sell', 'Vender']]) {
     const option = el('option', text); option.value = value; select.append(option);
@@ -434,6 +448,13 @@ function bagSetting(account) {
     el('span', mode === 'off' ? 'Inativa' : 'Ativa', 'setting-state'));
   box.append(heading, live(el('p'), a => mode === 'off' ? 'Venda e desmanche desativados.'
     : a.bags?.status || 'Processa peças de Tier 0 fora da lista de proteção e sem trava.'));
+  const metrics = el('div', null, 'inventory-metrics');
+  for (const [caption, key] of [['Protegidos pelo poder', 'powerProtected'], ['Elegíveis', 'eligible']]) {
+    const metric = el('div', null, 'inventory-metric');
+    metric.append(el('span', caption), live(el('strong'), a => a.bags?.[key] ?? '—'));
+    metrics.append(metric);
+  }
+  box.append(metrics);
   const label = el('label', null, 'threshold-label'), input = el('input');
   input.type = 'number'; input.min = '1'; input.max = '9999'; input.step = '1';
   input.value = account.bagThreshold ?? 20;
@@ -446,7 +467,10 @@ function bagSetting(account) {
     void run(() => api('accounts/' + account.id + '/update', { bagThreshold: value }));
   };
   input.onblur = () => void refresh().catch(showError);
-  label.append(document.createTextNode('Abrir ao acumular'), input, document.createTextNode('bags'));
+  label.className = 'inventory-field';
+  const bagValue = el('span', null, 'inventory-field-value');
+  bagValue.append(input, el('span', 'bags'));
+  label.append(el('span', 'Abrir ao acumular'), bagValue);
   const fillLabel = el('label', null, 'threshold-label'), fill = el('input');
   fill.type = 'number'; fill.min = '1'; fill.max = '100'; fill.step = '1';
   fill.value = account.bagFillPercent ?? 50; fill.dataset.bagFillPercent = '';
@@ -458,15 +482,55 @@ function bagSetting(account) {
     void run(() => api('accounts/' + account.id + '/update', { bagFillPercent: value }));
   };
   fill.onblur = () => void refresh().catch(showError);
-  fillLabel.append(document.createTextNode('Vender/desmanchar ao preencher'), fill, document.createTextNode('% da bolsa'));
+  fillLabel.className = 'inventory-field';
+  const fillValue = el('span', null, 'inventory-field-value');
+  fillValue.append(fill, el('span', '% da bolsa'));
+  fillLabel.append(el('span', 'Vender/desmanchar ao preencher'), fillValue);
+  const powerLabel = el('label', null, 'threshold-label'), power = el('input');
+  power.type = 'number'; power.min = '0'; power.max = String(Number.MAX_SAFE_INTEGER); power.step = '1';
+  power.dataset.bagPowerLimit = '';
+  power.value = account.bagPowerLimit ?? '';
+  power.placeholder = 'Sem limite';
+  power.onchange = () => {
+    if (!power.checkValidity()) {
+      power.reportValidity();
+      power.value = account.bagPowerLimit ?? '';
+      return;
+    }
+    const bagPowerLimit = power.value === '' ? null : power.valueAsNumber;
+    void run(async () => {
+      try { await api('accounts/' + account.id + '/update', { bagPowerLimit }); }
+      catch (error) { power.value = account.bagPowerLimit ?? ''; throw error; }
+    });
+  };
+  power.onblur = () => void refresh().catch(showError);
+  powerLabel.className = 'inventory-field';
+  powerLabel.append(el('span', 'Proteger itens com poder acima de'), power);
   const rules = el('button', 'Regras do inventário', 'secondary inventory-rules');
   rules.onclick = () => openInventoryRules(account, mode);
-  const options = el('details', null, 'setting-options');
-  options.append(el('summary', 'Configurar inventário'), label, fillLabel, rules);
-  const controls = el('div', null, 'setting-controls');
-  box.append(options);
-  controls.append(modeLabel);
-  box.append(controls);
+  const configure = el('button', 'Configurar inventário', 'secondary');
+  configure.onclick = () => {
+    const dialog = document.querySelector('#inventory-settings');
+    const title = el('h2', 'Configurar inventário');
+    title.id = 'inventory-settings-title';
+    const header = el('header', null, 'inventory-settings-header');
+    header.append(el('span', 'INVENTÁRIO', 'eyebrow'), title,
+      el('p', 'Defina quando abrir bolsas e quais itens proteger.'));
+    const action = el('section', null, 'inventory-settings-section');
+    action.append(el('h3', 'Automação'), modeLabel, label, fillLabel);
+    const protection = el('section', null, 'inventory-settings-section');
+    protection.append(el('h3', 'Proteção de itens'), powerLabel,
+      el('p', 'Deixe o poder em branco para desativar este filtro.'), rules);
+    rules.onclick = () => { dialog.close(); openInventoryRules(account, select.value); };
+    const footer = el('footer', null, 'inventory-settings-footer');
+    const close = el('button', 'Concluir');
+    close.onclick = () => dialog.close();
+    footer.append(el('span', 'As alterações são salvas automaticamente.'), close);
+    dialog.replaceChildren(header, action, protection, footer);
+    dialog.onclose = () => void refresh().catch(showError);
+    dialog.showModal();
+  };
+  box.append(configure);
   return box;
 }
 function eventSetting(account) {
@@ -474,12 +538,12 @@ function eventSetting(account) {
   const box = setting(account, 'Coletar eventos automaticamente', 'eventsEnabled',
     a => a.eventsEnabled ? a.eventos?.status || 'Aguardando eventos.'
       : 'Coleta baús, goblins, dust e shrines durante a fase.');
-  box.append(live(el('p', '', 'metric-line'), a => {
+  box.append(live(el('p', '', 'metric-line event-metrics'), a => {
     const t = a.eventTotals || {};
-    return 'Coletados ' + number(t.collected) + ' · Moedas ' + number(t.moedas) +
-      ' · Pó ' + number(t.po) + ' · Itens ' + number(t.items) +
-      Object.entries(t.boosts || {}).map(([m, s]) => ' · Bônus ×' + m + ' ' + number(s) + ' s').join('') +
-      (t.unconfirmed ? ' · Créditos sem detalhes ' + number(t.unconfirmed) : '');
+    return ['Coletados ' + number(t.collected), 'Moedas ' + number(t.moedas),
+      'Pó ' + number(t.po), 'Itens ' + number(t.items),
+      ...Object.entries(t.boosts || {}).map(([m, s]) => 'Bônus ×' + m + ' ' + number(s) + ' s'),
+      ...(t.unconfirmed ? ['Créditos sem detalhes ' + number(t.unconfirmed)] : [])].join('\n');
   }));
   return box;
 }
@@ -501,10 +565,11 @@ function phaseLabel(phase, perEpisode = 10, position) {
   return 'Episódio ' + episode + ' · Fase ' + stage;
 }
 const huntUnits = { exp: 'XP/min', gold: 'moedas/min', bag: 'bags/min' };
-const huntLabels = { exp: 'Por EXP', gold: 'Por Gold', bag: 'Por Bag', bestiary: 'Por Bestiário', upgrade: 'Por Melhoria', chests: 'Baús X-10' };
+const huntLabels = { exp: 'Hunt por XP', gold: 'Hunt por Gold', bag: 'Hunt por Bag', bestiary: 'Por Bestiário', upgrade: 'Por Melhoria', chests: 'Baús X-10' };
 const huntNumber = new Intl.NumberFormat('pt-BR', { maximumFractionDigits: 3 });
 
 function improvementText(counter) {
+  if (counter.consumed) return 'Melhoria recebida · Aguardando reinício do contador';
   if (counter.remaining === 1 && counter.available === false)
     return 'Limite atingido · Garantia indisponível com a equipe atual';
   if (counter.remaining === 1 && counter.available === undefined) return 'Limite atingido · Aguardando confirmação da garantia';
@@ -512,126 +577,25 @@ function improvementText(counter) {
 }
 const huntWhole = new Intl.NumberFormat('pt-BR', { maximumFractionDigits: 0 });
 function huntIndicator() {
-  const panel = el('section', null, 'hunt-indicator');
-  function recentRate(session, mode) {
-    if (!Array.isArray(session?.recent) || !Number.isFinite(session.startedAt)) return null;
-    const now = Date.now();
-    const seconds = Math.min(60, Math.max(0, (now - session.startedAt) / 1000));
-    if (!seconds) return null;
-    let total = 0;
-    for (const sample of session.recent) {
-      const overlap = Math.max(0, sample.end - Math.max(sample.start, now - 60000));
-      total += sample[mode] * overlap / (sample.end - sample.start);
-    }
-    return total * 60 / seconds;
-  }
-  const header = el('div', null, 'analyzer-head');
-  const heading = el('div');
-  heading.append(el('h3', 'Hunt Analyzer'), live(el('p'), a => {
+  const panel = el('section', null, 'account-analyzer');
+  panel.append(el('h3', 'Hunt Analyzer'), live(el('p', '', 'analyzer-phase'), a => {
     const h = a.identity?.hunts;
-    return h ? phaseLabel(h.current, a.identity.perEpisode) : 'Aguardando dados do jogo';
+    return h ? phaseLabel(h.current, a.identity.perEpisode) + ' · ' +
+      Math.floor(h.session?.seconds ?? h.seconds ?? 0) + ' s' : 'Aguardando jogo';
   }));
-  header.append(heading, live(el('span', '', 'analyzer-session'), a => {
-    const h = a.identity?.hunts;
-    return h ? huntNumber.format(h.seconds || 0) + ' s · ' + (h.clears || 0) + ' clears · ' + (h.deaths || 0) + ' quedas' : '';
-  }));
-  panel.append(header);
-
-  const metrics = el('div', null, 'analyzer-metrics');
+  const grid = el('div', null, 'account-analyzer-grid');
+  grid.append(el('span', 'Métrica'), el('span', 'Instantâneo'), el('span', 'Média da sessão'));
   for (const [mode, unit] of Object.entries(huntUnits)) {
-    const card = el('div', null, 'analyzer-metric');
-    card.append(el('span', mode === 'exp' ? 'Experiência' : mode === 'gold' ? 'Gold' : 'Bags'),
-      live(el('strong'), a => {
+    grid.append(el('span', mode === 'exp' ? 'XP' : mode === 'gold' ? 'Gold' : 'Bags'));
+    for (const kind of ['instant', 'average']) {
+      grid.append(live(el('strong'), a => {
         const h = a.identity?.hunts;
-        const value = recentRate(h?.session, mode) ?? h?.[mode]?.instantRate;
+        const value = h?.session?.[kind]?.[mode] ?? (kind === 'instant' ? h?.[mode]?.instantRate : h?.[mode]?.measuredRate);
         return Number.isFinite(value) ? huntNumber.format(value) : '—';
-      }), el('small', unit + ' · Últimos 60 s'));
-    metrics.append(card);
-  }
-  panel.append(metrics);
-
-  const averages = el('section', null, 'analyzer-averages');
-  averages.append(el('h3', 'Média da sessão'), el('p', 'Acumulada desde a entrada na fase.', 'section-help'));
-  const averageGrid = el('div', null, 'analyzer-average-grid');
-  for (const [field, label, unit] of [
-    ['exp', 'Experiência', 'XP/min'], ['gold', 'Gold', 'moedas/min'],
-    ['bag', 'Bags', 'bags/min'], ['clearSeconds', 'Clear médio', 'segundos']
-  ]) {
-    const item = el('div', null, 'analyzer-average');
-    item.append(el('span', label), live(el('strong'), a => {
-      const hunts = a.identity?.hunts;
-      const previous = hunts?.session?.snapshots?.at(-1) ?? hunts?.session?.averages?.at(-1);
-      const mode = { exp: 'exp', gold: 'gold', bag: 'bag' }[field];
-      const value = hunts?.session?.average?.[field] ?? previous?.[field] ??
-        (field === 'clearSeconds' ? hunts?.averageRunSeconds : undefined) ??
-        (mode ? hunts?.[mode]?.measuredRate : undefined);
-      return Number.isFinite(value) ? huntNumber.format(value) : '—';
-    }), live(el('small'), a => field === 'clearSeconds' && a.identity?.hunts?.session?.average?.clearEstimated
-      ? 'segundos · estimativa da sessão' : unit));
-    averageGrid.append(item);
-  }
-  averages.append(averageGrid);
-  panel.append(averages);
-
-  const context = el('div', null, 'analyzer-context');
-  context.append(live(el('p'), a => {
-    const h = a.identity?.hunts;
-    if (!h) return '';
-    const dps = h.dps ? 'DPS médio ' + huntWhole.format(h.dps) : '';
-    const fury = h.fury ? 'Fúria ' + huntNumber.format(h.fury.duration) + ' s · Recarga ' +
-      huntNumber.format(h.fury.cooldown) + ' s' : '';
-    const berserk = h.berserk > 1 ? 'Berserk ×' + huntNumber.format(h.berserk) : '';
-    const power = h.power && h.required ? 'Power ' + huntWhole.format(h.power) + ' / ' + huntWhole.format(h.required) : '';
-    return [dps, fury, berserk, power, h.safe ? '' : 'Risco de derrota'].filter(Boolean).join(' · ');
-  }), live(el('p'), a => {
-    const h = a.identity?.hunts;
-    if (!h?.fury?.remaining) return '';
-    const rates = Object.entries(huntUnits).filter(([mode]) => Number.isFinite(h[mode]?.combinedRate))
-      .map(([mode, unit]) => huntNumber.format(h[mode].combinedRate) + ' ' + unit).join(' · ');
-    return 'Berserk + Fúria · ' + Math.ceil(h.fury.remaining) + ' s restantes · ' +
-      [h.fury.dps ? huntWhole.format(h.fury.dps) + ' DPS' : '', rates].filter(Boolean).join(' · ');
-  }), live(el('p'), a => {
-    const heroes = a.identity?.hunts?.heroes;
-    return heroes ? Object.entries(heroes).map(([name, xp]) => name + ' ' + huntNumber.format(xp) + ' XP/min').join(' · ') : '';
-  }));
-  panel.append(context);
-  const ranking = el('section', null, 'analyzer-ranking');
-  ranking.append(el('h3', 'Sugestões de hunt'));
-  const rankGrid = el('div', null, 'analyzer-rank-grid');
-  ranking.append(rankGrid);
-  for (const [mode, unit] of Object.entries(huntUnits)) {
-    const row = el('div', null, 'hunt-rate');
-    row.append(el('h3', mode === 'exp' ? 'Experiência' : mode === 'gold' ? 'Gold' : 'Bags'));
-    for (let rank = 0; rank < 3; rank++) {
-      const candidate = a => {
-        const best = a.identity?.hunts?.[mode];
-        return best?.top?.[rank] ?? (rank === 0 && best?.phase ? best : null);
-      };
-      const entry = el('div', null, 'hunt-rank' + (rank === 0 ? ' first' : ''));
-      const position = el('span', (rank + 1) + 'º', 'hunt-rank-number');
-      const info = el('div', null, 'hunt-rank-info');
-      info.append(live(el('strong'), a => {
-        const item = candidate(a);
-        return item ? phaseLabel(item.phase, a.identity.perEpisode) : '—';
-      }), live(el('span'), a => {
-        const item = candidate(a);
-        if (!item) return '';
-        return huntNumber.format(item.rate) + ' ' + unit + ' · ±' + Math.round(item.margin * 100) + '%';
       }));
-      entry.append(position, info);
-      row.append(entry);
     }
-    rankGrid.append(row);
   }
-  panel.append(ranking);
-  panel.append(live(el('p', null, 'owl-status'), a => {
-    const h = a.identity?.hunts;
-    if (!h) return '';
-    const buffs = h.fury ? 'Ranking com Fúria a cada ' + huntNumber.format(h.fury.duration + h.fury.cooldown) +
-      ' s' + (h.berserk > 1 ? ' e Berserk ×' + huntNumber.format(h.berserk) : '') + ' · ' : '';
-    return buffs + 'Até uma fase por episódio · Power recomendado até 33% acima do grupo · XP geral do herói com menor ganho.' +
-      (h.exp?.phase ? '' : ' Nenhuma fase segura identificada.');
-  }));
+  panel.append(grid);
   const improvement = live(el('p', null, 'owl-status'), a => {
     const counter = a.identity?.improvement;
     if (!counter) return '';
@@ -639,21 +603,83 @@ function huntIndicator() {
     return 'Contador de melhoria · ' + count + (counter.easy ? ' · Fase fácil pode não avançar o contador' : '');
   });
   panel.append(improvement);
-  const owl = live(el('p', null, 'owl-status'), a => {
-    const blessing = a.identity?.owl;
-    if (!blessing) return '';
-    const minutes = Math.ceil(blessing.seconds / 60);
-    const remaining = minutes > 0 ? Math.floor(minutes / 60) + 'h ' + minutes % 60 + 'min' : 'Inativa';
-    const status = !a.owlEnabled ? 'Compra automática desativada' : a.huntMode === 'bag' ? 'Compras pausadas em Por Bag'
-      : a.owl?.pending ? 'Comprando'
-      : blessing.reason === 'sem_moedas' ? 'Saldo insuficiente'
-      : blessing.reason === 'fechada' ? 'Loja bloqueada'
-      : blessing.available ? 'Compra automática' : 'Aguardando próxima renovação';
-    return 'Bênção da Coruja · ' + remaining + ' · ' + status +
-      (a.owlEnabled && blessing.available && a.huntMode !== 'bag' ? ' · ' + huntNumber.format(blessing.price) + ' moedas' : '');
-  });
-  panel.append(owl);
+  for (const [key, name] of [['owl', 'Coruja'], ['clover', 'Trevo'], ['mill', 'Moinho']]) {
+    panel.append(live(el('p', null, 'owl-status'), a => {
+      const blessing = a.identity?.[key];
+      if (!blessing) return '';
+      const minutes = Math.ceil(blessing.seconds / 60);
+      const remaining = minutes > 0 ? Math.floor(minutes / 60) + 'h ' + minutes % 60 + 'min' : 'Inativa';
+      const enabled = a[key + 'Enabled'];
+      const status = !enabled ? 'Compra automática desativada'
+        : 'Compra após clear com Sustain na fase mais alta ' + (a.clearPhase === 'won' ? 'vencida' : 'liberada');
+      return (key === 'owl' ? 'Bênção da ' : 'Bênção do ') + name + ' · ' + remaining + ' · ' + status;
+    }));
+  }
   return panel;
+}
+
+function huntSuggestions(mode) {
+  const section = el('section', null, 'hunt-suggestions');
+  section.append(el('h3', 'Sugestões · ' + huntLabels[mode]));
+  for (let rank = 0; rank < 3; rank++) {
+    section.append(live(el('p'), a => {
+      const best = a.identity?.hunts?.[mode];
+      const item = best?.top?.[rank] ?? (rank === 0 && best?.phase ? best : null);
+      return item ? (rank + 1) + 'º · ' + phaseLabel(item.phase, a.identity.perEpisode) +
+        ' · ' + huntNumber.format(item.rate) + ' ' + huntUnits[mode] : '';
+    }));
+  }
+  return section;
+}
+
+const pendingFarmSettings = new Map();
+function farmImprovementSetting(account) {
+  const card = el('div', null, 'setting farm-improvement');
+  const choices = el('div', null, 'farm-phase-choices');
+  choices.setAttribute('role', 'group');
+  choices.setAttribute('aria-label', 'Fase para melhoria durante o farm');
+  const checks = new Map();
+  let saved = { farmImprovement: account.farmImprovement === true, clearPhase: account.clearPhase ?? 'latest' };
+  let revision = 0;
+  for (const [value, title] of [['latest', 'Fase mais alta liberada'], ['won', 'Fase mais alta vencida']]) {
+    const label = el('label');
+    const input = el('input');
+    input.type = 'checkbox';
+    input.checked = account.farmImprovement === true && (account.clearPhase ?? 'latest') === value;
+    checks.set(value, input);
+    label.append(input, el('span', title));
+    choices.append(label);
+    input.onchange = () => {
+      const enabled = input.checked;
+      for (const [key, check] of checks) {
+        check.checked = enabled && key === value;
+      }
+      const change = { farmImprovement: enabled, clearPhase: value };
+      const version = ++revision;
+      const previousWrite = pendingFarmSettings.get(account.id) ?? Promise.resolve();
+      const write = previousWrite.then(async () => {
+        try {
+          await api('accounts/' + account.id + '/update', change);
+          saved = change;
+        } catch (error) {
+          if (version === revision) {
+            for (const [key, check] of checks)
+              check.checked = saved.farmImprovement && saved.clearPhase === key;
+          }
+          showError(error);
+        }
+      }).finally(async () => {
+        if (pendingFarmSettings.get(account.id) === write) {
+          pendingFarmSettings.delete(account.id);
+          await refresh().catch(showError);
+        }
+      });
+      pendingFarmSettings.set(account.id, write);
+      return write;
+    };
+  }
+  card.append(choices, el('p', 'Em XP e Gold, quando faltar uma bag para a melhoria, o manager vai à fase escolhida com Sustain e volta ao farm com Hunt Dano após a queda. O clear com Sustain nessa fase libera as bênçãos e o Auto tier ativados, mesmo com a Hunt desligada. Ao desmarcar, a busca da bag para e a última escolha continua valendo para os gastos.'));
+  return card;
 }
 
 function huntPanel(account) {
@@ -669,6 +695,7 @@ function huntPanel(account) {
     if (!huntUnits[a.huntMode]) return 'Hunt automática desativada.';
     const hunt = a.hunt;
     const label = huntLabels[a.huntMode] + ' ativo · ';
+    if (a.identity?.connected && a.farmImprovementRuntime?.status) return label + a.farmImprovementRuntime.status;
     if (!a.identity?.connected || !hunt?.nextAt) return label + (hunt?.status || 'Aguardando combate.');
     const minutes = Math.max(0, Math.ceil((hunt.nextAt - Date.now()) / 60000));
     return label + phaseLabel(hunt.phase, hunt.perEpisode) + ' · ' + huntNumber.format(hunt.rate) +
@@ -691,6 +718,10 @@ function huntPanel(account) {
     } else {
       details.append(el('p', 'Ao ativar, escolhe a fase com maior rendimento conservador em ' + huntUnits[selected] +
         ' e reavalia a cada minuto ou quando o Berserk ou o ciclo da Fúria mudar.'));
+      details.append(huntSuggestions(selected));
+      if (selected === 'exp' || selected === 'gold') {
+        details.append(farmImprovementSetting(account));
+      }
     }
     if (mode !== selected) {
       details.append(el('p', 'Ao ativar, o manager assume a troca de fases e desliga o avanço automático do jogo.'),
@@ -887,6 +918,8 @@ const actionLabels = {
   hunt_exp: 'Hunt por EXP', hunt_gold: 'Hunt por Gold', hunt_bag: 'Hunt por Bag',
   hunt_chests: 'Hunt de baús X-10',
   owl: 'Bênção da Coruja',
+  clover: 'Bênção do Trevo',
+  mill: 'Bênção do Moinho',
   bags_improvement: 'Contador de melhoria', bags_drop: 'Queda de bag',
   bags_reveal: 'Itens da bag garantida',
   bags_open: 'Abertura de bags', bags_skip: 'Pular animação', bags_equip: 'Equipar recomendados', bags_keep: 'Guardar itens',
@@ -901,7 +934,11 @@ function phaseDuration(seconds) {
 }
 const terminalOutput = document.querySelector('#terminal-output');
 const terminalFollow = document.querySelector('#terminal-follow');
+const terminalPanel = document.querySelector('.terminal');
 let terminalSignature = '', terminalBusy = false;
+function scrollTerminalToEnd() {
+  if (terminalFollow.checked) terminalOutput.scrollTop = terminalOutput.scrollHeight;
+}
 function actionDetails(row) {
   const d = row.details || {}, parts = [];
   if (row.action === 'live_word') {
@@ -913,12 +950,20 @@ function actionDetails(row) {
   if (d.phase != null) parts.push(phaseLabel(d.phase, d.perEpisode, d));
   if (row.action === 'bags_improvement') {
     parts.push(improvementText(d));
-    if (Number.isSafeInteger(d.count)) parts.push(d.count + ' bags sem melhoria');
+    if (!d.consumed && Number.isSafeInteger(d.count)) parts.push(d.count + ' bags sem melhoria');
   }
   if (row.action === 'bags_drop' && d.bagId != null) parts.push('Bag #' + d.bagId);
   if (row.action === 'bags_reveal' && d.bagId != null) parts.push('Bag #' + d.bagId);
-  if (['bags_drop', 'bags_reveal'].includes(row.action) && Array.isArray(d.items) && d.items.length)
-    parts.push('Itens · ' + d.items.join(', '));
+  if (['bags_drop', 'bags_reveal'].includes(row.action) && Array.isArray(d.items) && d.items.length) {
+    const items = d.items.map(item => {
+      if (typeof item === 'string') return item;
+      const details = [item.name];
+      if (Number.isFinite(item.power)) details.push(huntNumber.format(item.power) + ' de poder');
+      if (Number.isSafeInteger(item.slots)) details.push(item.slots + (item.slots === 1 ? ' slot' : ' slots'));
+      return details.join(' · ');
+    });
+    parts.push('Itens · ' + items.join(', '));
+  }
   if (d.hero) parts.push(d.hero + (d.slot != null ? ' · Espaço ' + (d.slot + 1) : ''));
   if (d.tier != null) parts.push('Tier anterior ' + d.tier);
   if (d.points != null) parts.push(d.points + ' pontos');
@@ -950,18 +995,33 @@ async function refreshTerminal() {
     if (signature === terminalSignature) return;
     terminalSignature = signature;
     const scroll = terminalOutput.scrollTop;
-    terminalOutput.replaceChildren(...rows.map(row => el('div', terminalLine(row),
-      'terminal-line ' + (row.type === 'clear' ? 'terminal-clear' : 'terminal-action'))));
+    const anchor = !terminalFollow.checked && Array.from(terminalOutput.children).find(line =>
+      line.offsetTop + line.offsetHeight > scroll);
+    const offset = anchor?.offsetTop;
+    const lines = rows.map(row => {
+      const line = el('div', terminalLine(row),
+        'terminal-line ' + (row.type === 'clear' ? 'terminal-clear' : 'terminal-action'));
+      line.dataset.entry = row.accountId + ':' + row.id;
+      return line;
+    });
+    terminalOutput.replaceChildren(...lines);
     if (!rows.length) terminalOutput.append(el('p', 'Aguardando clears e ações do manager…'));
-    terminalOutput.scrollTop = terminalFollow.checked ? terminalOutput.scrollHeight : scroll;
+    if (terminalFollow.checked) scrollTerminalToEnd();
+    else {
+      const sameLine = anchor && lines.find(line => line.dataset.entry === anchor.dataset.entry);
+      terminalOutput.scrollTop = sameLine ? scroll + sameLine.offsetTop - offset : scroll;
+    }
   } catch (error) {
     terminalSignature = '';
     terminalOutput.replaceChildren(el('p', 'Falha ao carregar o terminal · ' + error.message));
   } finally { terminalBusy = false; }
 }
-terminalFollow.onchange = () => {
-  if (terminalFollow.checked) terminalOutput.scrollTop = terminalOutput.scrollHeight;
+terminalOutput.onscroll = () => {
+  if (!terminalOutput.clientHeight) return;
+  const remaining = terminalOutput.scrollHeight - terminalOutput.clientHeight - terminalOutput.scrollTop;
+  terminalFollow.checked = remaining <= 2;
 };
+terminalFollow.onchange = scrollTerminalToEnd;
 let historyView = null, historyRequest = 0, historySignature = '';
 async function refreshHistory() {
   if (!historyDialog.open || !historyView) return;
@@ -1297,23 +1357,41 @@ function renderNavigation(accounts) {
 }
 function workspaceKey(a) {
   return JSON.stringify([a.id, a.displayName, a.source, a.browser, !!a.identity?.connected, a.identity?.nickname,
-    a.identity?.tierCatalog, a.raidEnabled, a.furyEnabled, a.furyMode, a.inventoryMode, a.bagsEnabled, a.bagThreshold, a.bagFillPercent, a.inventoryRules,
-    a.huntMode, a.upgrade, a.eventsEnabled, a.streamChestEnabled, a.liveWordEnabled, a.tierEnabled, a.tierSelections, a.recoveryEnabled, activeTab]);
+    a.identity?.tierCatalog, a.raidEnabled, a.furyEnabled, a.furyMode, a.inventoryMode, a.bagsEnabled,
+    a.bagThreshold, a.bagFillPercent, a.bagPowerLimit, a.inventoryRules,
+    a.huntMode, a.upgrade, a.farmImprovement, a.clearPhase, a.owlEnabled, a.cloverEnabled, a.millEnabled,
+    a.eventsEnabled, a.streamChestEnabled, a.liveWordEnabled, a.tierEnabled, a.tierSelections, a.recoveryEnabled, activeTab]);
+}
+function openTab(key) {
+  activeTab = key;
+  previous = '';
+  renderWorkspace();
+  if (key === 'logs') {
+    terminalFollow.checked = true;
+    scrollTerminalToEnd();
+    terminalOutput.focus({ preventScroll: true });
+    terminalOutput.scrollIntoView({ block: 'end', inline: 'nearest' });
+    return refreshTerminal();
+  }
 }
 function renderWorkspace() {
   const account = latestAccounts.find(a => a.id === selectedId);
   const berserk = account?.identity?.connected && account.identity.berserk > 1;
   document.documentElement?.classList?.toggle('berserk-mode', berserk);
-  document.querySelector('.terminal').hidden = activeTab !== 'logs';
+  terminalPanel.hidden = activeTab !== 'logs';
   if (!account) { list.replaceChildren(el('p', 'Adicione uma conta ou busque sessões abertas.', 'empty-state')); return; }
   const signature = workspaceKey(account);
   currentAccount = account;
+  if (previous && pendingFarmSettings.has(account.id)) { liveBindings.forEach(update => update(account)); return; }
   if (signature === previous) { liveBindings.forEach(update => update(account)); return; }
   // Preserve in-progress numeric edits during polling.
-  if (document.querySelector('#dialog').open || document.activeElement?.matches('[data-bag-threshold], [data-bag-fill-percent], [data-upgrade-item]')) {
+  if (document.querySelector('#dialog').open || document.querySelector('#inventory-settings').open || document.activeElement?.matches(
+    '[data-bag-threshold], [data-bag-fill-percent], [data-bag-power-limit], [data-upgrade-item]')) {
     liveBindings.forEach(update => update(account)); return;
   }
   previous = signature; liveBindings = [];
+  document.querySelector('#account-analyzer').replaceChildren(huntIndicator());
+  document.querySelector('main').append(terminalPanel);
   list.replaceChildren();
   const panel = el('div', null, 'workspace-panel');
   const head = el('header', null, 'workspace-head'), title = el('div');
@@ -1353,11 +1431,10 @@ function renderWorkspace() {
   for (const [key, label] of [['automations', 'Automações'], ['hunt', 'Hunt'], ['heroes', 'Personagens'], ['loot', 'Busca de loot'], ['legacy', 'Legacy Board'], ['skills', 'Habilidades'], ['account', 'Gerenciar conta'], ['logs', 'Logs']]) {
     const tab = el('button', label, key === activeTab ? 'active' : '');
     tab.type = 'button'; if (key === activeTab) tab.setAttribute('aria-current', 'page');
-    tab.onclick = () => { activeTab = key; previous = ''; renderWorkspace(); };
+    tab.onclick = () => openTab(key);
     tabs.append(tab);
   }
   panel.append(tabs);
-  if (activeTab === 'hunt') panel.append(huntIndicator());
   const content = el('div', null, 'workspace-content');
   if (activeTab === 'automations') {
     content.className += ' automation-content';
@@ -1366,7 +1443,7 @@ function renderWorkspace() {
     headingText.append(el('h3', 'Automações'), el('p', 'Controle os recursos desta conta.', 'section-help'));
     heading.append(headingText, live(el('span', '', 'automation-count'), a => {
       const enabled = ['furyEnabled', 'raidEnabled', 'eventsEnabled', 'streamChestEnabled',
-        'liveWordEnabled', 'tierEnabled'].filter(key => a[key]).length;
+        'liveWordEnabled', 'tierEnabled', 'owlEnabled', 'cloverEnabled', 'millEnabled'].filter(key => a[key]).length;
       return enabled + ' ativas';
     }));
     content.append(heading);
@@ -1374,8 +1451,7 @@ function renderWorkspace() {
     settings.append(furySetting(account),
       setting(account, 'Entrar automaticamente na raid', 'raidEnabled', a => a.raidEnabled
         ? a.raidStatus || 'Aguardando conexão com o jogo.' : 'Entra quando o jogo abre a chamada da raid.'),
-      setting(account, 'Comprar Bênção da Coruja automaticamente', 'owlEnabled',
-        'Renova a bênção com moedas quando disponível. Compras pausadas em Por Bag.'),
+      blessingSettings(account),
       bagSetting(account), eventSetting(account), streamChestSetting(account),
       setting(account, 'Responder à palavra da live', 'liveWordEnabled', a => a.liveWordEnabled
         ? a.liveWord || 'Aguardando transmissão e jogo.' : 'Lê a palavra na Twitch e envia uma vez por rodada.'),
@@ -1413,7 +1489,8 @@ function renderWorkspace() {
   } else if (activeTab === 'skills') {
     content.append(skillsPanel(account));
   } else if (activeTab === 'logs') {
-    content.append(el('h3', 'Logs de atividade'));
+    content.className += ' logs-content';
+    content.append(terminalPanel);
   } else {
     content.append(el('h3', 'Acesso e cadastro'), el('p', 'Navegador da conta: ' + browserName, 'section-help'));
     const actions = el('div', null, 'actions');
@@ -1433,7 +1510,9 @@ function renderWorkspace() {
 async function refresh() {
   const [accounts, discovery] = await Promise.all([api('accounts'), api('discovery')]);
   latestAccounts = accounts;
-  document.querySelector('#discovery-status').textContent = discovery.status;
+  const discoveryStatus = document.querySelector('#discovery-status');
+  discoveryStatus.hidden = !discovery.status?.startsWith('Falha na busca:');
+  discoveryStatus.textContent = discoveryStatus.hidden ? '' : discovery.status;
   if (!accounts.some(a => a.id === selectedId)) { selectedId = accounts[0]?.id ?? null; previous = ''; }
   renderNavigation(accounts);
   renderWorkspace();
@@ -1452,10 +1531,7 @@ create.onsubmit = event => {
     selectedId = account.id; previous = ''; create.reset(); create.hidden = true;
   });
 };
-document.querySelector('#jump-terminal').onclick = () => {
-  activeTab = 'logs'; previous = ''; renderWorkspace();
-  terminalOutput.focus({ preventScroll: true });
-};
+document.querySelector('#jump-terminal').onclick = () => openTab('logs');
 void refresh().catch(showError);
 setInterval(() => void refresh().catch(showError), 3000);
 setInterval(() => {
