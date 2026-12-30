@@ -1,3 +1,5 @@
+import { spendingSnapshot, spendingResult } from './spending.js';
+
 export function validTierSelections(value) {
   return Array.isArray(value) && value.length <= 256 && value.every(s =>
     s && typeof s.hero === 'string' && /^[\p{L}\p{N}_ -]{1,60}$/u.test(s.hero) &&
@@ -85,6 +87,8 @@ export function inspectTier(game, motor, selections) {
 }
 
 export async function submitTier(game, candidate) {
+  const before = spendingSnapshot(game);
+  try {
   let result = game.cmd({ tipo: 'subir_tier', id: candidate.id, gasta: candidate.gasta });
   if (result?.pendente && typeof result.quandoChegar === 'function') {
     result = await new Promise((resolve, reject) => {
@@ -93,9 +97,18 @@ export async function submitTier(game, candidate) {
     });
   }
   const event = result?.eventos?.find(e => e.id === candidate.id && ['tier_subiu', 'tier_falhou'].includes(e.tipo));
-  return { ok: !!result?.ok, submitted: true, outcome: event?.tipo || null, reason: result?.motivo };
+  const finances = spendingResult(before, game);
+  if (event && candidate.cost) {
+    for (const key of ['moedas', 'po'])
+      if (Number.isFinite(candidate.cost[key])) finances.spent[key] = candidate.cost[key];
+  }
+  return { ok: !!result?.ok, submitted: true, outcome: event?.tipo || null, reason: result?.motivo, ...finances };
+  } catch (error) {
+    return { ok: false, submitted: true, uncertain: true, reason: error.message,
+      balance: spendingSnapshot(game) };
+  }
 }
 
 export const tierExpression = (action, nickname, selections, expected = null) =>
-  '(() => { const tierResource = ' + tierResource.toString() + '; const inspectTier = ' + inspectTier.toString() + '; const submitTier = ' + submitTier.toString() +
+  '(() => { const spendingSnapshot = ' + spendingSnapshot.toString() + '; const spendingResult = ' + spendingResult.toString() + '; const tierResource = ' + tierResource.toString() + '; const inspectTier = ' + inspectTier.toString() + '; const submitTier = ' + submitTier.toString() +
   '; return (' + tierBridge.toString() + ')(' + [action, nickname, selections, expected].map(v => JSON.stringify(v)).join(',') + '); })()';

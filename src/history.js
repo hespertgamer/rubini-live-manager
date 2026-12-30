@@ -16,7 +16,10 @@ export class HistoryStore {
       try {
         const text = await readFile(this.file(id), 'utf8');
         return text.split('\n').filter(Boolean).flatMap(line => {
-          try { return [JSON.parse(line)]; } catch { return []; }
+          try {
+            const entry = JSON.parse(line);
+            return entry.action === 'server_balance' ? [] : [entry];
+          } catch { return []; }
         }).slice(-HISTORY_LIMIT);
       } catch (error) { if (error.code === 'ENOENT') return []; throw error; }
     })());
@@ -26,7 +29,8 @@ export class HistoryStore {
     const operation = (this.queues.get(id) || Promise.resolve()).catch(() => {}).then(async () => {
       await mkdir(this.directory, { recursive: true });
       const rows = await this.load(id), known = new Set(rows.map(r => r.id));
-      const fresh = entries.filter(e => e?.id && !known.has(e.id) && (known.add(e.id), true));
+      const fresh = entries.filter(e => e?.id && e.action !== 'server_balance' &&
+        !known.has(e.id) && (known.add(e.id), true));
       if (!fresh.length) return;
       const combined = rows.concat(fresh);
       const file = this.file(id);
@@ -82,19 +86,45 @@ export function clearHistoryBridge(action, nickname, acknowledgement = null) {
   if (!game?.N?.fases || !Array.isArray(ri.ouvintesDeEvento)) return null;
   const key = '__rubiniClearHistory';
   let observer = globalThis[key];
-  if (!observer || observer.game !== game || observer.version !== 5) {
+  if (!observer || observer.game !== game || observer.version !== 6 ||
+      (frame.contentWindow.SITE?.servidorDoJogo && typeof game.trocaOEstado === 'function' && !observer.detachSync)) {
     const previous = observer?.game === game ? observer : null;
     if (observer) {
+      observer.detachSync?.();
       clearTimeout(observer.timer);
       const i = observer.listeners.indexOf(observer.listener);
       if (i >= 0) observer.listeners.splice(i, 1);
     }
-    observer = { version: 5, game, listeners: ri.ouvintesDeEvento,
+    observer = { version: 6, game, listeners: ri.ouvintesDeEvento,
       entries: previous?.entries || [], seq: previous?.seq || 0,
       pendingBags: previous?.pendingBags || new Map(),
       lastPeek: previous?.lastPeek || 0,
       phase: game.e?.fase?.atual ?? null, started: null,
       session: previous?.session || Date.now() + '-' + Math.random() };
+    observer.recordBalance = (action, status, details = {}) => {
+      const moedas = game.e?.conta?.moedas;
+      if (!Number.isFinite(moedas)) return;
+      const seq = ++observer.seq;
+      observer.entries.push({ id: observer.session + ':' + seq, seq, at: new Date().toISOString(),
+        type: 'action', action, status, details: { phase: game.e.fase?.atual,
+          perEpisode: game.N.fases.por_regiao, balance: { moedas }, ...details } });
+      if (observer.entries.length > 5000) observer.entries.shift();
+    };
+    // The server applies its state through trocaOEstado, including after queued commands.
+    const original = game.trocaOEstado;
+    if (typeof original === 'function' && frame.contentWindow.SITE?.servidorDoJogo) {
+      const sync = function (...args) {
+        const accepted = original.apply(this, args);
+        if (accepted === true && globalThis[key] === observer && ri.jogo === game &&
+            window.SITE?.estadoDaSessao?.()?.nick?.toLowerCase() === nickname.toLowerCase()) {
+          observer.syncCount++;
+        }
+        return accepted;
+      };
+      observer.syncCount = 0;
+      game.trocaOEstado = sync;
+      observer.detachSync = () => { if (game.trocaOEstado === sync) game.trocaOEstado = original; };
+    }
     observer.listener = (event, remote, current) => {
       if (remote || current !== game || !event) return;
       const now = Date.now();
@@ -157,7 +187,7 @@ export function clearHistoryBridge(action, nickname, acknowledgement = null) {
       observer.entries.push({ id: observer.session + ':' + seq, seq, at: new Date(now).toISOString(),
         type: 'clear', phase, episode: Number.isSafeInteger(per) ? Math.ceil(phase / per) : null,
         stage: Number.isSafeInteger(per) ? (phase - 1) % per + 1 : null, first: !!event.primeira_vez,
-        durationSeconds });
+        durationSeconds, details: { balance: { moedas: game.e?.conta?.moedas } } });
       observer.phase = phase; observer.started = now;
       if (observer.entries.length > 5000) observer.entries.shift();
     };
@@ -166,6 +196,7 @@ export function clearHistoryBridge(action, nickname, acknowledgement = null) {
   }
   clearTimeout(observer.timer);
   observer.timer = setTimeout(() => {
+    observer.detachSync?.();
     const i = observer.listeners.indexOf(observer.listener);
     if (i >= 0) observer.listeners.splice(i, 1);
     if (globalThis[key] === observer) delete globalThis[key];

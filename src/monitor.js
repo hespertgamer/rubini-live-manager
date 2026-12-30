@@ -178,6 +178,7 @@ export class FuryMonitor {
         { awaitPromise: true, timeout: applying ? 120000 : 15000 });
       if (applying) await this.logAction(id, 'skills', response?.ok ? 'ok' : 'interrompido',
         { build: plan.result.build, completed: response?.completed,
+          ...response?.finances,
           ...(swap && { incoming: plan.result.suggestion.incoming, outgoing: plan.result.suggestion.outgoing }) });
       if (!response?.ok) throw new Error(response?.reason || 'Não foi possível confirmar a distribuição.');
       if (applying) return response;
@@ -252,7 +253,9 @@ export class FuryMonitor {
       }
       const state = this.state(id);
       if (result?.board && state.identity) state.identity.legacy = result.board;
-      const details = { method: method === 'nodes' ? 'Por nós' : 'Reset completo', moedas: result?.charged };
+      const details = { method: method === 'nodes' ? 'Por nós' : 'Reset completo',
+        spent: Number.isFinite(result?.charged) ? { moedas: result.charged } : undefined,
+        balance: result?.balance };
       if (!result?.ok) {
         const reason = result?.reason || 'Resposta incerta do jogo.';
         await this.logAction(id, 'legacy', 'interrompido', { ...details, reason });
@@ -316,9 +319,11 @@ export class FuryMonitor {
   async recordBlessing(id, state, key, result) {
     if (result.ok) {
       if (state.identity?.[key]) state.identity[key].seconds = result.seconds;
-      await this.logAction(id, key, 'ok', { moedas: result.moedas, seconds: result.seconds });
+      await this.logAction(id, key, result.awaitingConfirmation ? 'aguardando confirmação' : 'ok',
+        { spent: result.spent, balance: result.balance, seconds: result.seconds });
     } else {
-      await this.logAction(id, key, result.uncertain ? 'incerta' : 'recusada', { reason: result.reason });
+      await this.logAction(id, key, result.uncertain ? 'incerta' : 'recusada',
+        { reason: result.reason, spent: result.spent, balance: result.balance });
     }
   }
   async runBags(id, page, account, state) {
@@ -468,7 +473,7 @@ export class FuryMonitor {
         state.tier = { ...state.tier, status: result.tierStatus || 'Aguardando equipamento.' };
       }
       for (const action of result.tierResults) {
-        const { candidate, outcome, reason, uncertain } = action;
+        const { candidate, outcome, reason, uncertain, spent, balance } = action;
         const key = tierAttemptKey(candidate);
         if (outcome === 'tier_falhou' || action.resource)
           await this.store.releaseTierAttempt(id, key);
@@ -478,7 +483,7 @@ export class FuryMonitor {
           outcome === 'tier_falhou' ? 'Tentativa falhou' : reason || status) + ' · ' + candidate.hero +
           ' · espaço ' + (candidate.slot + 1), attempts: (state.tier?.attempts || 0) + 1 };
         await this.logAction(id, 'tier', status, { hero: candidate.hero, slot: candidate.slot,
-          tier: candidate.tier, key, reason });
+          tier: candidate.tier, key, reason, spent, balance });
       }
       state.status = result.status;
       for (const action of result.results) {
@@ -648,14 +653,14 @@ export class FuryMonitor {
       if (this.eventPages.get(id) !== page) this.stopGame(id);
       this.eventPages.set(id, page);
       await this.background.ensure(page);
+      if (identity?.connected) await this.collectClears(id, page, identity.nickname);
       await this.syncGame(id);
       state.mapping = mapping;
       if (mapping?.game) { this.recovery.clear(id); state.recovery = null; }
       else if (account.recoveryEnabled !== false) state.recovery = await this.recovery.check(id, this.profile(id), account.browser);
       else { this.recovery.clear(id); state.recovery = null; }
       if (!identity?.connected) { state.status = 'Aguardando login'; return; }
-      void this.collectClears(id, page, identity.nickname);
-      void this.hunt.tick(id, page, this.store.get(id), state);
+      if (!this.savingHunt.has(id)) void this.hunt.tick(id, page, this.store.get(id), state);
       if (!this.bagBusy.has(id)) {
         this.bagBusy.add(id);
         void this.runBags(id, page, this.store.get(id), state)

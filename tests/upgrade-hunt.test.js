@@ -859,6 +859,54 @@ test('sem árvore disponível ou com fila cheia, mantém o farm sem enviar coman
   assert.equal(f.commands.length, 0);
 });
 
+test('após a bag volta sem clear quando nenhuma bênção ou forja está disponível', async () => {
+  for (const tierEnabled of [false, true]) {
+    const f = farmFixture('gold');
+    const { e, v } = f.game;
+    e.conta = { moedas: 1000, po: 100 };
+    e.bencaos = { xp: 13000 };
+    v.bencaos = { aberta: true, dura_s: 3600, teto_s: 14400,
+      lista: [{ id: 'xp', pode: true, resta_s: 13000, preco: 200 }] };
+    if (tierEnabled) f.context.document.querySelectorAll()[0].contentWindow.MotorRubiniIdle.gastosDoTier = () => [];
+    const combat = () => vm.runInNewContext(gameWatcherExpression({ nickname: 'conta',
+      blessings: [['owl', 'xp']], selections: tierEnabled ? [{ hero: 'Sorcerer', slot: 0 }] : [] }), f.context);
+    f.sync();
+    combat();
+    e.bags_sem_melhora = 18;
+    f.tick();
+    await f.settle();
+    f.tick();
+    f.drop({ id: 51, fase: 138, melhora: true });
+    e.bags_sem_melhora = 0;
+    f.tick();
+    await f.settle();
+    await f.settle();
+    assert.equal(f.phase.atual, 77);
+    assert.equal(e.herois.Knight.nos.furia, 1);
+    assert.equal(f.commands.some(c => ['comprar_bencao', 'subir_tier'].includes(c.tipo)), false);
+  }
+});
+
+test('aguarda clear quando uma bênção selecionada ainda pode ser comprada', async () => {
+  const f = farmFixture('exp');
+  const { e, v } = f.game;
+  e.conta = { moedas: 1000 };
+  e.bencaos = { xp: 0 };
+  v.bencaos = { aberta: true, dura_s: 3600, teto_s: 14400,
+    lista: [{ id: 'xp', pode: true, resta_s: 0, preco: 200 }] };
+  f.sync();
+  vm.runInNewContext(gameWatcherExpression({ nickname: 'conta', blessings: [['owl', 'xp']] }), f.context);
+  e.bags_sem_melhora = 18;
+  f.tick();
+  await f.settle();
+  f.tick();
+  f.drop({ id: 52, fase: 138, melhora: true });
+  e.bags_sem_melhora = 0;
+  f.tick();
+  assert.equal(f.phase.atual, 138);
+  assert.match(f.context.window.__rubiniUpgrade.upgradeStatus, /Aguardando clear/);
+});
+
 test('reserva os gastos para o clear com Sustain e espera a forja antes de restaurar Hunt Dano', async () => {
   const f = farmFixture('gold');
   const { e, v } = f.game;

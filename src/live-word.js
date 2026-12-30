@@ -2,6 +2,7 @@ import { createWorker, PSM } from 'tesseract.js';
 import english from '@tesseract.js-data/eng';
 import { PNG } from 'pngjs';
 import { evaluatePage } from './chrome.js';
+import { wordHeader } from './live-word-template.js';
 
 export async function createReader() {
   const worker = await createWorker('eng', 1, { langPath: english.langPath, cacheMethod: 'none' });
@@ -12,20 +13,79 @@ export async function createReader() {
   return worker;
 }
 
-// The reference video is 684 × 385. Scale the crop with the player, including DPI changes.
+const header = Buffer.from(wordHeader, 'base64');
+// Sample contrasting edges in the title before comparing the entire header.
+const anchors = [];
+for (let y = 0; y < 8; y++) for (let x = 0; x < 34; x++) {
+  const i = y * 36 + x;
+  anchors.push({ x, y, value: header[i], contrast: Math.abs(header[i] - header[i + 2]) });
+}
+anchors.sort((a, b) => b.contrast - a.contrast);
+anchors.length = 16;
+
+// Locate the panel across the video in reference coordinates, then crop its text.
 export function wordImage({ data, width, height }, bgra = false) {
+  if (!width || !height) return null;
+  const gray = new Uint8Array(684 * 385);
+  for (let y = 0; y < 385; y++) {
+    const row = Math.floor(y * height / 385) * width;
+    for (let x = 0; x < 684; x++) {
+      const i = (row + Math.floor(x * width / 684)) * 4;
+      gray[y * 684 + x] = Math.round((data[i] + data[i + 1] + data[i + 2]) / 3);
+    }
+  }
+  let best = null;
+  for (const scale of [1, 0.85, 1.15]) {
+    const maxX = Math.floor(684 - 142 * scale), maxY = Math.floor(385 - 47 * scale);
+    const offset = (x, y) => Math.round(y * scale) * 684 + Math.round(x * scale);
+    const samples = anchors.map(a => ({ index: offset(4 + a.x, 2 + a.y), value: a.value }));
+    const positions = Array.from(header, (_, i) => offset(4 + i % 36, 2 + Math.floor(i / 36)));
+    for (let top = 0; top <= maxY; top++) {
+      for (let left = 0; left <= maxX; left++) {
+        const base = top * 684 + left;
+        let error = 0;
+        for (const sample of samples) {
+          error += Math.abs(gray[base + sample.index] - sample.value);
+          if (error > 52 * samples.length) break;
+        }
+        if (error > 52 * samples.length) continue;
+        error = 0;
+        const limit = (best?.score ?? 28) * header.length;
+        for (let i = 0; i < header.length && error < limit; i++)
+          error += Math.abs(gray[base + positions[i]] - header[i]);
+        if (error >= limit) continue;
+        let dark = 0;
+        for (let yy = 12; yy <= 32; yy += 5) for (let xx = 8; xx <= 132; xx += 8)
+          if (gray[base + offset(xx, yy)] < 65) dark++;
+        if (dark >= 55) best = { left, top, scale, score: error / header.length };
+      }
+    }
+    if (best?.score === 0) break;
+  }
+  if (!best) return null;
+  const { left, top, scale } = best;
   const crop = new PNG({ width: 520, height: 96 });
   let gold = 0, dark = 0;
   for (let y = 0; y < crop.height; y++) {
-    const row = Math.floor((221 + y / 4) * height / 385);
+    const sourceY = (top + (11 + y / 4) * scale) * height / 385;
+    const row = Math.floor(sourceY);
+    const fy = sourceY - row;
     for (let x = 0; x < crop.width; x++) {
-      const column = Math.floor((45 + x / 4) * width / 684);
+      const sourceX = (left + (5 + x / 4) * scale) * width / 684;
+      const column = Math.floor(sourceX);
+      const fx = sourceX - column;
       const offset = (row * width + column) * 4;
       const red = data[offset + (bgra ? 2 : 0)];
       const green = data[offset + 1], blue = data[offset + (bgra ? 0 : 2)];
       if (red > 145 && green > 65 && blue < 100 && red > green) gold++;
       if (red < 60 && green < 60 && blue < 60) dark++;
-      const shade = 255 - Math.max(0, Math.min(255, (red - 40) * 1.3));
+      // Interpolate the strokes to preserve the openings in letters at 4x.
+      const channel = offset + (bgra ? 2 : 0);
+      const below = channel + width * 4;
+      const upper = red * (1 - fx) + data[channel + 4] * fx;
+      const lower = data[below] * (1 - fx) + data[below + 4] * fx;
+      const intensity = upper * (1 - fy) + lower * fy;
+      const shade = 255 - Math.max(0, Math.min(255, (intensity - 35) * 1.6));
       const pixel = (y * crop.width + x) * 4;
       crop.data.fill(shade, pixel, pixel + 3);
       crop.data[pixel + 3] = 255;
@@ -35,9 +95,10 @@ export function wordImage({ data, width, height }, bgra = false) {
   return PNG.sync.write(crop, { deflateLevel: 1 });
 }
 
-export async function readWord(worker, image) {
+export async function readWord(worker, image, onRead) {
   const { data } = await worker.recognize(image);
   const text = data.text.trim().replace(/\s+/g, ' ');
+  onRead?.(text, data.confidence);
   return data.confidence >= 85 && /^[a-z0-9]+(?: [a-z0-9]+)?$/i.test(text) && text.length <= 29
     ? text : null;
 }
@@ -115,9 +176,11 @@ export class LiveWord {
       const event = await evaluatePage(page, wordExpression(nickname), { awaitPromise: true, timeout: 1800 });
       if (event && this.monitor.eventPages.get(id) === page && account.liveWordEnabled &&
           this.attempts.get(id) !== event) {
+        if (this.events.get(id)?.event !== event) console.info('Palavra da live · rodada', event);
         this.events.set(id, { event, page, nickname, checked: Date.now() });
       } else this.events.delete(id);
-    } catch {
+    } catch (error) {
+      if (this.events.has(id)) console.warn('Palavra da live · consulta', error.message);
       this.events.delete(id);
     } finally { this.pending.delete(id); }
   }
@@ -212,7 +275,17 @@ export class LiveWord {
       const frame = await contents.capturePage({ x, y, width, height });
       if (this.window?.webContents !== contents) return;
       const image = wordImage({ ...frame.getSize(), data: frame.toBitmap() }, true);
-      const text = image && await readWord(await this.reader, image);
+      const text = image && await readWord(await this.reader, image, (value, confidence) => {
+        if (Date.now() - (this.lastReadLog || 0) > 1000 || value !== this.lastRead) {
+          console.info('Palavra da live · leitura', value, confidence, Date.now() - started, 'ms');
+          this.lastReadLog = Date.now();
+          this.lastRead = value;
+        }
+      });
+      if (!image && Date.now() - (this.lastReadLog || 0) > 5000) {
+        console.info('Palavra da live · aguardando moldura', video.time);
+        this.lastReadLog = Date.now();
+      }
       if (this.window?.webContents !== contents) return;
       const previous = this.previous;
       this.previous = text ? { text, started } : null;

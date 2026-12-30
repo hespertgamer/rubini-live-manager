@@ -11,7 +11,7 @@ import { isGamePage, parseChromeProcess } from '../src/chrome.js';
 import { furyExpression } from '../src/fury.js';
 import { activateFuryExpression } from '../src/fury-action.js';
 import { identityExpression } from '../src/telemetry.js';
-import { buyBlessing } from '../src/owl.js';
+import { buyBlessing, canBuyBlessing } from '../src/owl.js';
 import { nextBagStep, bagExpression } from '../src/bags.js';
 import { RecoveryMonitor, RECOVERY_INTERVAL_MS } from '../src/recovery.js';
 
@@ -148,7 +148,7 @@ test('a compra exige um clear autorizado, a fase de destino e Sustain', async ()
     cmd: command => { commands.push(command); return { ok: true }; }
   };
   const cycle = { game, phase: 138 };
-  const context = { window: { __rubiniGame: { spending: cycle } }, cycle, sustain: true };
+  const context = { window: { __rubiniGame: { spending: cycle } }, cycle, sustain: true, canBuyBlessing };
   const buy = id => vm.runInNewContext('(' + buyBlessing + ')(cycle, "' + id + '", () => sustain)', context);
   for (const id of ['xp', 'sorte', 'po']) {
     context.window.__rubiniGame = null;

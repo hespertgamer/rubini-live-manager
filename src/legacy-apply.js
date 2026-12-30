@@ -132,7 +132,8 @@ export async function legacyBridge(nickname, request, readBoard = readLegacy) {
     return current.pontos_ganhos === board.points && current.pontos_livres === free &&
       current.casas.every(tile => !!tile.acesa === active.has(tile.i));
   };
-  const stop = reason => ({ ok: false, reason, completed, charged: charged(), board: readBoard(game) });
+  const currentBalance = () => Number.isFinite(game.e?.conta?.moedas) ? { moedas: game.e.conta.moedas } : undefined;
+  const stop = reason => ({ ok: false, reason, completed, charged: charged(), balance: currentBalance(), board: readBoard(game) });
   try {
     for (const step of request.steps) {
       if (!connected() || !matches()) return stop('A sessão ou o tabuleiro mudou durante a aplicação.');
@@ -172,7 +173,7 @@ export async function legacyBridge(nickname, request, readBoard = readLegacy) {
     }
     if (charged() !== request.cost || active.size !== request.target.length ||
         !request.target.every(id => active.has(id))) return stop('O resultado divergiu da simulação.');
-    return { ok: true, completed, charged: charged(), board: readBoard(game) };
+    return { ok: true, completed, charged: charged(), balance: currentBalance(), board: readBoard(game) };
   } catch (error) {
     return stop(error.message);
   }

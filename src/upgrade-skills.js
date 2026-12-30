@@ -7,6 +7,8 @@ export function huntSkillKey(game, state, build) {
 }
 
 export function updateHuntSkills(watcher, cycle, frame, build, destination) {
+  // XP and Gold use only Hunt Dano and Sustain during the improvement cycle.
+  if (['exp', 'gold'].includes(cycle.settings.farmMode) && !['hunt-damage', 'sustain'].includes(build)) return false;
   const { game } = cycle;
   const motor = frame.contentWindow.MotorRubiniIdle;
   if (!motor?.visao || !motor?.juntaOTime || !motor?.timeDe) return !game.N?.arvore?.nos;

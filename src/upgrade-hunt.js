@@ -3,7 +3,8 @@ import { huntSkillKey, updateHuntSkills } from './upgrade-skills.js';
 import { clearDestination, furyFrame } from './fury-action.js';
 import { bestHunts, HUNT_INTERVAL_MS, improvementCounter } from './hunt-rates.js';
 import { upgradePower } from './upgrade-power.js';
-import { hasSustain } from './owl.js';
+import { canBuyBlessing, hasSustain } from './owl.js';
+import { inspectTier, tierAttemptKey, tierResource } from './tier.js';
 
 export function itemName(value) {
   const name = typeof value === 'string' ? value.trim().replace(/\s+/g, ' ') : '';
@@ -223,6 +224,20 @@ function receivedImprovement(cycle, bags) {
     bag.fase === cycle.phase && bag.melhora === true && !cycle.oldBags.has(bag.id));
 }
 
+function hasAvailableClearSpending(combat, game, frame) {
+  if (!combat) return false;
+  if (combat.blessings?.some(([, id]) => canBuyBlessing(game, id))) return true;
+  if (!combat.selections?.length) return false;
+  const motor = frame.contentWindow.MotorRubiniIdle;
+  if (!motor?.gastosDoTier) return true; // Wait for the game to expose forge data.
+  const { candidates } = inspectTier(game, motor, combat.selections);
+  return candidates.some(candidate => {
+    const key = tierAttemptKey(candidate);
+    const wait = combat.waitingFunds?.get(key);
+    return !combat.attempts?.has(key) && (!wait || game.e.conta?.[wait.resource] > wait.balance);
+  });
+}
+
 function checkFarmImprovement(watcher, cycle, frame, guarantee) {
   const { game } = cycle;
   const { fase, bags_sem_melhora: count } = game.e;
@@ -272,6 +287,8 @@ function checkFarmImprovement(watcher, cycle, frame, guarantee) {
       return report(cycle.skillError || 'Restaurando Hunt Dano antes de voltar ao farm.');
     if (fase.atual !== cycle.origin)
       return move(cycle.origin, 'Voltando ao farm em ' + label(cycle.origin) + '.');
+    const history = window.__rubiniClearHistory;
+    if (history?.game === game) history.recordBalance?.('farm_return', 'Hunt Dano');
     cycle.phase = null;
     cycle.collecting = cycle.returning = cycle.naturalDrop = cycle.sold = false;
     cycle.drop = null;
@@ -307,7 +324,7 @@ function checkFarmImprovement(watcher, cycle, frame, guarantee) {
   if (!cycle.received)
     return report('Sustain em ' + label(cycle.phase) + ' · Aguardando a bag de melhoria.');
   const combat = window.__rubiniGame;
-  if (!cycle.cleared && (combat?.blessings?.length || combat?.selections?.length))
+  if (!cycle.cleared && hasAvailableClearSpending(combat, game, frame))
     return report('Bag recebida em ' + label(cycle.phase) + ' · Aguardando clear com Sustain.');
   if (combat?.spending?.game === game)
     return report('Clear confirmado · Aguardando compras e forja.');
@@ -317,6 +334,10 @@ function checkFarmImprovement(watcher, cycle, frame, guarantee) {
 
 function checkUpgrade(watcher, { game, frame, state, view }) {
   const shared = window.__rubiniGame;
+  if (shared?.confirmation?.game === game) {
+    watcher.upgradeStatus = shared.tierStatus || 'Aguardando confirmação das compras no jogo.';
+    return;
+  }
   if (watcher.upgradePending || watcher.skillPending || shared?.inventoryBusy || shared?.tierPending ||
       shared?.purchasePending || shared?.pending) return;
   let cycle = watcher.upgradeCycle;
@@ -537,7 +558,8 @@ function watchUpgrade(upgrade, nickname) {
 
 export const upgradeWatcherExpression = (upgrade, nickname) => {
   const helpers = [huntSkillKey, updateHuntSkills, improvementCounter, bestHunts, upgradePower, furyFrame, itemName, phaseNumber, lockedItems, resolvePair, stopUpgrade, startUpgrade,
-    upgradeAuxCandidates, upgradeAuxFits, upgradeCommand, hasSustain, receivedImprovement, clearDestination,
+    upgradeAuxCandidates, upgradeAuxFits, upgradeCommand, hasSustain, canBuyBlessing, inspectTier, tierAttemptKey, tierResource,
+    receivedImprovement, hasAvailableClearSpending, clearDestination,
     checkFarmImprovement, checkUpgrade];
   return '(() => { ' + skillHelpers + '\nconst HUNT_INTERVAL_MS = ' + HUNT_INTERVAL_MS + '; ' + helpers.map(fn => fn.toString()).join('\n') +
     '; return (' + watchUpgrade.toString() + ')(' + JSON.stringify(upgrade) + ',' + JSON.stringify(nickname) + '); })()';

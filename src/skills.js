@@ -1,3 +1,5 @@
+import { spendingSnapshot, spendingResult } from './spending.js';
+
 export const skillBuilds = ['boss-damage', 'boss-defense', 'hunt-damage', 'hunt-defense', 'sustain'];
 export const sustain = {
   Knight: { muralha: 8, lamina: 6, furia: 0 },
@@ -227,6 +229,7 @@ async function applySkillPlan(game, request, connected) {
   if (request.action === 'quote') return { ok: true, count: steps.length };
   if (request.action !== 'apply') return { ok: false, reason: 'Operação inválida.' };
   let completed = 0;
+  const before = spendingSnapshot(game);
   try {
     for (const step of steps) {
       if (!matches()) throw new Error('A party mudou durante a aplicação.');
@@ -246,13 +249,15 @@ async function applySkillPlan(game, request, connected) {
       if (!matches()) throw new Error('O jogo ainda não confirmou a alteração.');
       completed++;
     }
-    return { ok: true, completed };
+    return { ok: true, completed, finances: spendingResult(before, game) };
   } catch (error) {
-    return { ok: false, completed, reason: error.message + ' Simule novamente para continuar.' };
+    return { ok: false, completed, finances: spendingResult(before, game), reason: error.message + ' Simule novamente para continuar.' };
   }
 }
 
-export const skillHelpers = `const skillBuilds = ${JSON.stringify(skillBuilds)};
+export const skillHelpers = `const spendingSnapshot = ${spendingSnapshot};
+  const spendingResult = ${spendingResult};
+  const skillBuilds = ${JSON.stringify(skillBuilds)};
   const sustain = ${JSON.stringify(sustain)};
   const partySignature = ${partySignature};
   const allocations = ${allocations};

@@ -46,7 +46,8 @@ export async function bestiaryBridge(action, request = {}, calculateHunts) {
     if (!best?.phase) return { ok: false, reason: 'Aguardando uma fase com previsão de vitória.' };
     const changed = best.phase !== hunts.current;
     const result = await setPhase(changed ? best.phase : null, hunts.current);
-    return result.ok ? { ok: true, best, changed, perEpisode, berserk: hunts.berserk, fury: hunts.fury } : result;
+    return result.ok ? { ok: true, best, changed, perEpisode, berserk: hunts.berserk, fury: hunts.fury,
+      balance: { moedas: game.e.conta?.moedas } } : result;
   }
   function phaseSpecies() {
     const result = {};

@@ -633,6 +633,7 @@ function huntSuggestions(mode) {
 }
 
 const pendingFarmSettings = new Map();
+const selectedHuntTabs = new Map();
 function farmImprovementSetting(account) {
   const card = el('div', null, 'setting farm-improvement');
   const choices = el('div', null, 'farm-phase-choices');
@@ -704,6 +705,7 @@ function huntPanel(account) {
   const changeMode = next => api('accounts/' + account.id + '/update', { huntMode: next });
   const buttons = new Map();
   function show(selected) {
+    selectedHuntTabs.set(account.id, selected);
     for (const [key, choice] of buttons) choice.setAttribute('aria-pressed', String(key === selected));
     details.replaceChildren();
     if (selected === 'upgrade') {
@@ -738,7 +740,8 @@ function huntPanel(account) {
   panel.append(el('h3', 'Hunt'), options, status);
   if (mode !== 'off') panel.append(button('Desativar hunt', () => changeMode('off')));
   panel.append(details);
-  show(mode === 'off' ? 'exp' : mode);
+  const selected = selectedHuntTabs.get(account.id);
+  show(buttons.has(selected) ? selected : mode === 'off' ? 'exp' : mode);
   return panel;
 }
 function upgradeSetting(account) {
@@ -917,6 +920,8 @@ const actionLabels = {
   bestiary_lock: 'Bloqueio do avanço automático', bestiary_phase: 'Troca de fase do bestiário',
   hunt_exp: 'Hunt por EXP', hunt_gold: 'Hunt por Gold', hunt_bag: 'Hunt por Bag',
   hunt_chests: 'Hunt de baús X-10',
+  farm_return: 'Volta ao farm',
+  spending_check: 'Confirmação de compra',
   owl: 'Bênção da Coruja',
   clover: 'Bênção do Trevo',
   mill: 'Bênção do Moinho',
@@ -968,6 +973,14 @@ function actionDetails(row) {
   if (d.tier != null) parts.push('Tier anterior ' + d.tier);
   if (d.points != null) parts.push(d.points + ' pontos');
   if (d.moedas != null) parts.push(huntNumber.format(d.moedas) + ' moedas');
+  for (const [field, label] of [['spent', 'Gasto'], ['balance', 'Saldo']]) {
+    const values = d[field];
+    if (!values) continue;
+    const amounts = [['moedas', 'moedas'], ['po', 'pó']]
+      .filter(([key]) => Number.isFinite(values[key]))
+      .map(([key, unit]) => huntNumber.format(values[key]) + ' ' + unit);
+    if (amounts.length) parts.push(label + ': ' + amounts.join(' e '));
+  }
   if (d.saved > 0) parts.push(huntNumber.format(d.saved) + ' gold poupados');
   if (d.seconds != null) parts.push(Math.ceil(d.seconds / 60) + ' min restantes');
   if (d.type) parts.push(d.type);
@@ -980,7 +993,8 @@ function terminalLine(row) {
   const time = new Date(row.at).toLocaleString('pt-BR');
   const prefix = '[' + time + '] [' + row.account + '] ';
   if (row.type === 'clear') return prefix + 'CLEAR · ' + phaseLabel(row.phase, row.perEpisode, row) +
-    ' · ' + phaseDuration(row.durationSeconds);
+    ' · ' + phaseDuration(row.durationSeconds) +
+    (Number.isFinite(row.details?.balance?.moedas) ? ' · Saldo: ' + huntNumber.format(row.details.balance.moedas) + ' moedas' : '');
   const parts = actionDetails(row);
   const status = row.action === 'live_word' && row.status === 'ok' ? 'Acerto confirmado' : row.status;
   return prefix + 'MANAGER · ' + (actionLabels[row.action] || row.action) + ' · ' + status +

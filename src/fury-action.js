@@ -1,5 +1,6 @@
 import { inspectTier, submitTier, tierAttemptKey, tierResource } from './tier.js';
-import { buyAfterClear, buyBlessing, hasSustain } from './owl.js';
+import { spendingSnapshot, spendingResult } from './spending.js';
+import { buyAfterClear, buyBlessing, canBuyBlessing, hasSustain } from './owl.js';
 import { sustain } from './skills.js';
 
 export function clearDestination(phase, choice) {
@@ -105,7 +106,8 @@ export function watchGame(settings) {
   const { enabled, mode, nickname, selections } = settings;
   Object.assign(watcher, { enabled, mode, nickname, selections, expires: Date.now() + 10000 });
   watcher.raidEnabled = settings.raidEnabled === true;
-  watcher.active = !!(settings.enabled || settings.selections?.length || watcher.raidEnabled || watcher.blessings.length);
+  watcher.active = !!(settings.enabled || settings.selections?.length || watcher.raidEnabled ||
+    watcher.blessings.length || watcher.confirmation || watcher.purchasePending || watcher.tierPending);
   if (watcher.active && !watcher.timer) watcher.timer = setInterval(watcher.check, 50);
   watcher.check();
   return { status: watcher.enabled ? watcher.status : 'Fury pausado', results: watcher.results.splice(0),
@@ -195,8 +197,59 @@ function stopSpending(watcher) {
   watcher.spending = null;
 }
 
+function confirmSpending(watcher, game) {
+  const pending = watcher.confirmation;
+  if (!pending || pending.game !== game) return true;
+  const history = window.__rubiniClearHistory;
+  const synced = history?.game === game && history.syncCount > pending.syncCount;
+  const { candidate, id, before, result } = pending;
+  let confirmed;
+  if (candidate) {
+    const { hero, slot, tier } = candidate;
+    const raw = game.e.herois?.[hero]?.equip?.[slot];
+    const item = game.v.herois?.[hero]?.equip?.[slot]?.item;
+    const same = raw?.id === candidate.id && item?.id === candidate.id;
+    const failed = same && raw.tier === tier && item.tier === tier && (Number.isFinite(before.failures)
+      ? raw.falhas_tier > before.failures : result.outcome === 'tier_falhou' && game.e.conta?.po < before.po);
+    const upgraded = same && raw.tier > tier && item.tier === raw.tier;
+    confirmed = failed || upgraded;
+    if (confirmed && (!pending.server || synced)) {
+      const key = tierAttemptKey(candidate);
+      if (failed) watcher.attempts.delete(key);
+      else watcher.attempts.add(key);
+      result.outcome = failed ? 'tier_falhou' : 'tier_subiu';
+      watcher.tierResults.push({ candidate, ...result, uncertain: false, balance: spendingSnapshot(game) });
+    }
+  } else {
+    const remaining = game.e.bencaos?.[id];
+    const visible = game.v.bencaos?.lista?.find(b => b.id === id)?.resta_s;
+    const minimum = before.seconds + before.duration - (Date.now() - pending.started) / 1000 - 2;
+    confirmed = remaining > before.seconds && remaining >= minimum && visible >= minimum;
+  }
+  if (!confirmed || (pending.server && !synced)) {
+    watcher.tierStatus = pending.server && !synced
+      ? 'Aguardando sincronização das compras com o servidor.'
+      : 'Aguardando confirmação no jogo de ' + (candidate ? 'Auto tier' : id) + '.';
+    if (!pending.reported && Date.now() - pending.started > 20000) {
+      history?.recordBalance?.('spending_check', 'confirmação pendente', {
+        reason: watcher.tierStatus, hero: candidate?.hero, slot: candidate?.slot, tier: candidate?.tier });
+      pending.reported = true;
+    }
+    return false;
+  }
+  history?.recordBalance?.('spending_check', synced ? 'confirmado pelo servidor' : 'confirmado no jogo',
+    candidate ? { hero: candidate.hero, slot: candidate.slot, tier: candidate.tier,
+      reason: result.outcome === 'tier_falhou' ? 'Falha na forja confirmada' : 'Tier atualizado para ' +
+        game.e.herois[candidate.hero].equip[candidate.slot].tier }
+      : { reason: { owl: 'Coruja', clover: 'Trevo', mill: 'Moinho' }[pending.key], seconds: game.e.bencaos[id] });
+  watcher.confirmation = null;
+  return true;
+}
+
 function checkSpending(watcher, snapshot) {
   const { game, frame, state, view, motor } = snapshot;
+  if (watcher.confirmation?.game !== game) watcher.confirmation = null;
+  if (!confirmSpending(watcher, game)) return;
   const listeners = frame.contentWindow.RI.ouvintesDeEvento;
   if ((!watcher.selections?.length && !watcher.blessings.length) || !Array.isArray(listeners))
     return stopSpending(watcher);
@@ -236,7 +289,7 @@ function checkSpending(watcher, snapshot) {
   if (watcher.tierPending || watcher.purchasePending || watcher.inventoryBusy || upgrade?.skillPending ||
       upgrade?.upgradePending || view.fase?.atual !== cycle.phase) return;
   for (const [key, id] of watcher.blessings) {
-    if (!cycle.finishedBlessings.has(key)) return buyAfterClear(watcher, cycle, key, id);
+    if (!cycle.finishedBlessings.has(key)) return buyAfterClear(watcher, cycle, key, id, frame);
   }
   if (!watcher.selections?.length || !motor?.gastosDoTier || !view.herois || !state.herois) {
     watcher.spending = null;
@@ -245,7 +298,7 @@ function checkSpending(watcher, snapshot) {
   checkTier(watcher, snapshot);
 }
 
-function checkTier(watcher, { game, motor, state }) {
+function checkTier(watcher, { game, motor, state, frame }) {
   const { candidates, diagnostics } = inspectTier(game, motor, watcher.selections);
   const candidate = candidates.find(item => {
     const key = tierAttemptKey(item);
@@ -269,23 +322,32 @@ function checkTier(watcher, { game, motor, state }) {
   watcher.attempts.add(key);
   watcher.waitingFunds.delete(key);
   watcher.tierPending = true;
+  const history = window.__rubiniClearHistory;
+  const pending = { game, candidate, started: Date.now(),
+    before: { ...spendingSnapshot(game), failures: state.herois[candidate.hero].equip[candidate.slot].falhas_tier },
+    server: frame.contentWindow.SITE?.servidorDoJogo === true, syncCount: history?.syncCount ?? 0 };
   watcher.tierStatus = candidate.hero + ' · espaço ' + (candidate.slot + 1) + ' · Forjando';
   submitTier(game, candidate).then(result => {
+    if (result.ok || result.uncertain || result.outcome) {
+      watcher.confirmation = { ...pending, result };
+      history?.recordBalance?.('spending_check', 'forja aguardando confirmação', {
+        hero: candidate.hero, slot: candidate.slot, tier: candidate.tier, spent: result.spent });
+    }
     const resource = !result.ok && !result.outcome && tierResource(result.reason);
     if (resource) watcher.waitingFunds.set(key, { resource, balance: game.e.conta?.[resource] ?? 0 });
     // Reinspect the equipped piece, balance and bag on the next shared tick.
-    if (result.outcome === 'tier_falhou' || resource) watcher.attempts.delete(key);
-    watcher.tierResults.push({ candidate, ...result, resource });
+    if (resource) watcher.attempts.delete(key);
+    if (!watcher.confirmation) watcher.tierResults.push({ candidate, ...result, resource });
   }).catch(error => {
-    watcher.spending = null;
+    watcher.confirmation = { ...pending, result: { uncertain: true, reason: error.message } };
     watcher.tierResults.push({ candidate, reason: error.message, uncertain: true });
   }).finally(() => { watcher.tierPending = false; });
 }
 
 export const gameWatcherExpression = settings => {
-  const helpers = [isBossOrRaidFight, furyFrame, activateFury, inspectTier, submitTier, tierAttemptKey, tierResource,
-    readGameSnapshot, checkFury, checkTier, checkRaid, checkSpending, stopSpending, clearDestination,
-    hasSustain, buyBlessing, buyAfterClear];
+  const helpers = [spendingSnapshot, spendingResult, isBossOrRaidFight, furyFrame, activateFury, inspectTier, submitTier, tierAttemptKey, tierResource,
+    readGameSnapshot, checkFury, checkTier, checkRaid, checkSpending, confirmSpending, stopSpending, clearDestination,
+    hasSustain, canBuyBlessing, buyBlessing, buyAfterClear];
   return '(() => { const sustain = ' + JSON.stringify(sustain) + '; ' + helpers.map(fn => fn.toString()).join('\n') +
     '; return (' + watchGame.toString() + ')(' + JSON.stringify(settings) + '); })()';
 };

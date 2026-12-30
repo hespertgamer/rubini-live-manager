@@ -93,12 +93,13 @@ if (!app.requestSingleInstanceLock()) {
           'farmImprovement' in body || 'clearPhase' in body;
         const changingUpgrade = changingHunt && (huntMode(store.get(id)) === 'upgrade' || body.huntMode === 'upgrade' ||
           store.get(id).farmImprovement || 'farmImprovement' in body || 'clearPhase' in body);
-        if (changingUpgrade) {
+        const stoppingFarm = body.huntMode === 'off' && ['gold', 'exp', 'bag'].includes(huntMode(store.get(id)));
+        if (changingUpgrade || stoppingFarm) {
           if (monitor.savingHunt.has(id)) throw new Error('Aguarde o salvamento da hunt.');
           monitor.savingHunt.add(id);
         }
         try {
-          if (changingUpgrade) {
+          if (changingUpgrade || stoppingFarm) {
             while (monitor.busy.has(id) || monitor.bagBusy.has(id) || monitor.hunt.busy.has(id))
               await new Promise(resolve => setTimeout(resolve, 100));
           }
@@ -111,7 +112,7 @@ if (!app.requestSingleInstanceLock()) {
           if ((body.tierEnabled === true || 'tierSelections' in body) && monitor.bagBusy.has(id))
             throw new Error('Inventário em operação. Aguarde para alterar a seleção de tier.');
           await store.update(id, body);
-          if (changingUpgrade || ['owlEnabled', 'cloverEnabled', 'millEnabled', 'raidEnabled', 'furyEnabled', 'furyMode', 'tierEnabled', 'tierSelections', 'resetTierAttempts'].some(key => key in body))
+          if (changingUpgrade || stoppingFarm || ['owlEnabled', 'cloverEnabled', 'millEnabled', 'raidEnabled', 'furyEnabled', 'furyMode', 'tierEnabled', 'tierSelections', 'resetTierAttempts'].some(key => key in body))
             await monitor.syncGame(id, body.resetTierAttempts === true);
           await monitor.logAction(id, 'settings', 'ok', { fields: Object.keys(body).filter(k =>
             ['furyEnabled', 'owlEnabled', 'cloverEnabled', 'millEnabled', 'furyMode', 'inventoryMode', 'inventoryRules', 'bagThreshold', 'bagFillPercent', 'bagPowerLimit', 'huntMode', 'upgrade', 'bestiaryEnabled', 'eventsEnabled', 'streamChestEnabled',
@@ -122,7 +123,7 @@ if (!app.requestSingleInstanceLock()) {
             await monitor.hunt.tick(id, null, store.get(id), state);
           }
         } finally {
-          if (changingUpgrade) monitor.savingHunt.delete(id);
+          if (changingUpgrade || stoppingFarm) monitor.savingHunt.delete(id);
         }
         if (changingHunt) void monitor.tick(id);
       }

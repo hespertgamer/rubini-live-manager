@@ -78,7 +78,7 @@ export class HuntMonitor {
         rate: best.rate, berserk: result.berserk, furyDuration: result.fury?.duration,
         furyCooldown: result.fury?.cooldown };
       if (result.changed)
-        await this.onAction(id, 'hunt_' + mode, 'ok', { phase: best.phase, perEpisode });
+        await this.onAction(id, 'hunt_' + mode, 'ok', { phase: best.phase, perEpisode, balance: result.balance });
     } catch (error) {
       state.hunt = { mode: huntMode(account), status: error.message };
     } finally {
