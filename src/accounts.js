@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
 import path from 'node:path';
-import { profileKey } from './chrome.js';
+import { browserIds, profileKey } from './chrome.js';
 import { DEFAULT_BAG_THRESHOLD, DEFAULT_BAG_FILL_PERCENT, validBagThreshold, validBagFillPercent, validInventoryRules } from './bags.js';
 import { validTierSelections } from './tier.js';
 import { addEventCredit } from './events.js';
@@ -110,7 +110,7 @@ export class AccountStore {
 
   async update(id, changes) {
     const account = this.get(id);
-    if ('browser' in changes && (!['chrome', 'edge'].includes(changes.browser) || account.browserProfile))
+    if ('browser' in changes && (!browserIds.includes(changes.browser) || account.browserProfile))
       throw new Error('Navegador inválido para esta conta.');
     if ('furyMode' in changes && !['all', 'boss_raid'].includes(changes.furyMode))
       throw new Error('Modo Fury inválido.');
@@ -263,7 +263,7 @@ export class AccountStore {
 
   async remove(id) {
     const account = this.get(id);
-    for (const browser of account.browserProfile ? [account.browser] : ['chrome', 'edge'])
+    for (const browser of account.browserProfile ? [account.browser] : browserIds)
       this.ignored.push({ profile: profileKey(this.profile(account, browser)), nickname: account.gameNickname || null });
     await writeFile(this.ignoredFile, JSON.stringify(this.ignored, null, 2), 'utf8');
     this.accounts = this.accounts.filter((item) => item.id !== id);

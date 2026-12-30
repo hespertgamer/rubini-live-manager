@@ -420,6 +420,23 @@ test('identifica perfil e porta apenas no processo principal do Chrome', () => {
     { profile: 'C:\\perfil teste', port: null });
 });
 
+test('Chrome Test mantém perfil próprio e a busca não importa a sessão como Chrome comum', async () => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), 'rubini-browser-'));
+  try {
+    const store = await new AccountStore(directory).load();
+    const account = await store.create('Teste');
+    const chrome = store.profile(account);
+    await new FuryMonitor(store).changeBrowser(account.id, 'chrome-test');
+    const restored = await new AccountStore(directory).load();
+    const profile = restored.profile(restored.get(account.id));
+    assert.equal(profile, path.join(directory, 'profiles-chrome-test', account.id));
+    assert.equal(await restored.importSession(chrome, 'Alice', 'chrome'), null);
+    assert.equal((await restored.importSession(profile, 'Alice', 'chrome-test')).id, account.id);
+    await restored.remove(account.id);
+    assert.equal(await restored.importSession(profile, 'Alice', 'chrome-test'), null);
+  } finally { await rm(directory, { recursive: true, force: true }); }
+});
+
 test('importa sessões por perfil e nickname sem duplicar ou recriar removidas', async () => {
   const directory = await mkdtemp(path.join(os.tmpdir(), 'rubini-import-'));
   try {

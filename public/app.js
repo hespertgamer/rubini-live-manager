@@ -76,8 +76,9 @@ function button(label, action, className = 'secondary') {
   };
   return node;
 }
-async function openBrowser(id, manual = false) {
-  const name = latestAccounts.find(account => account.id === id)?.browser === 'edge' ? 'Edge' : 'Chrome';
+const browserLabels = { chrome: 'Chrome', edge: 'Edge', 'chrome-test': 'Chrome Test' };
+async function openBrowser(id, manual = false, browser = latestAccounts.find(account => account.id === id)?.browser) {
+  const name = browserLabels[browser] || 'Chrome';
   const route = 'accounts/' + id + (manual ? '/login' : '/open');
   const result = await api(route, {});
   if (!result?.requiresRestart) return;
@@ -1428,11 +1429,11 @@ function renderWorkspace() {
     'connection-badge' + (account.identity?.connected ? ' connected' : ''));
   const headActions = el('div', null, 'head-actions');
   headActions.append(badge);
-  const browserName = account.browser === 'edge' ? 'Edge' : 'Chrome';
+  const browserName = browserLabels[account.browser] || 'Chrome';
   if (account.source !== 'discovered') {
     const select = el('select');
     select.setAttribute('aria-label', 'Navegador da conta');
-    for (const [value, label] of [['chrome', 'Chrome'], ['edge', 'Edge']]) {
+    for (const [value, label] of Object.entries(browserLabels)) {
       const option = el('option', label);
       option.value = value;
       select.append(option);
@@ -1445,6 +1446,12 @@ function renderWorkspace() {
       finally { select.disabled = false; }
     });
     headActions.append(select, button('Abrir ' + browserName, () => openBrowser(account.id), ''));
+    if (account.browser !== 'chrome-test') {
+      headActions.append(button('Chrome Test', async () => {
+        await api('accounts/' + account.id + '/update', { browser: 'chrome-test' });
+        await openBrowser(account.id, false, 'chrome-test');
+      }));
+    }
   } else {
     headActions.append(el('span', browserName, 'connection-badge'));
   }

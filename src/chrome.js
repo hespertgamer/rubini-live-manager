@@ -2,6 +2,7 @@ import { execFile, spawn } from 'node:child_process';
 import { promisify } from 'node:util';
 import { access, mkdir, readFile } from 'node:fs/promises';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 const execFileAsync = promisify(execFile);
 export const GAME_URL = 'https://rubini.live/jogos/?jogar=1';
@@ -12,16 +13,26 @@ export function isGamePage(url) {
   } catch { return false; }
 }
 
+const testExecutable = process.resourcesPath && import.meta.url.includes('/app.asar/')
+  ? path.join(process.resourcesPath, 'chrome-win64', 'chrome.exe')
+  : fileURLToPath(new URL('../dist/chrome-win64/chrome.exe', import.meta.url));
 const browsers = {
   chrome: { name: 'Chrome', folder: 'Google/Chrome', exe: 'chrome.exe', env: 'CHROME_PATH' },
+  'chrome-test': { name: 'Chrome Test', exe: 'chrome.exe', executable: testExecutable },
   edge: { name: 'Edge', folder: 'Microsoft/Edge', exe: 'msedge.exe', env: 'EDGE_PATH' }
 };
+export const browserIds = Object.keys(browsers);
+export function browserName(browser = 'chrome') { return browserConfig(browser).name; }
 function browserConfig(browser) {
   if (!Object.hasOwn(browsers, browser)) throw new Error('Navegador inválido.');
   return browsers[browser];
 }
 export async function findBrowser(browser = 'chrome') {
-  const { name, folder, exe, env } = browserConfig(browser);
+  const { name, folder, exe, env, executable } = browserConfig(browser);
+  if (executable) {
+    try { await access(executable); } catch { throw new Error('Chrome Test indisponível. Reinstale o Manager.'); }
+    return executable;
+  }
   const roots = [process.env.PROGRAMFILES || 'C:\\Program Files',
     process.env['PROGRAMFILES(X86)'] || 'C:\\Program Files (x86)', process.env.LOCALAPPDATA];
   const candidates = [process.env[env], ...roots.filter(Boolean).map(root => path.join(root, folder, 'Application', exe))];
@@ -50,15 +61,26 @@ const snapshots = new Map();
 async function browserProcesses(browser) {
   if (process.platform !== 'win32') return [];
   const { exe } = browserConfig(browser);
-  const cached = snapshots.get(browser);
+  const processes = await processSnapshot(exe);
+  return processes?.filter(p => p.isTest === (browser === 'chrome-test')) ?? null;
+}
+function processSnapshot(exe) {
+  const cached = snapshots.get(exe);
   if (cached && Date.now() - cached.at <= 5000) return cached.result;
   const result = execFileAsync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command',
-      `[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false); Get-CimInstance Win32_Process -Filter "Name = '${exe}'" -ErrorAction Stop | Where-Object { $_.CommandLine -and $_.CommandLine -notmatch '--type=' } | ForEach-Object { $_.CommandLine }`],
+      `[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false); Get-CimInstance Win32_Process -Filter "Name = '${exe}'" -ErrorAction Stop | Where-Object { $_.CommandLine -and $_.CommandLine -notmatch '--type=' } | ForEach-Object { $_.ExecutablePath; $_.CommandLine }`],
       { windowsHide: true, timeout: 10000, maxBuffer: 1024 * 1024 })
-      .then(({ stdout }) => stdout.split(/\r?\n/).filter(Boolean).filter(line => !/(?:^|\s)"?--type=/i.test(line))
-        .map(line => ({ parsed: parseChromeProcess(line) })))
+      .then(({ stdout }) => {
+        const lines = stdout.split(/\r?\n/);
+        const processes = [];
+        for (let i = 0; i + 1 < lines.length; i += 2) {
+          const isTest = lines[i].toLowerCase() === testExecutable.toLowerCase();
+          processes.push({ isTest, parsed: parseChromeProcess(lines[i + 1]) });
+        }
+        return processes;
+      })
       .catch(() => null);
-  snapshots.set(browser, { at: Date.now(), result });
+  snapshots.set(exe, { at: Date.now(), result });
   return result;
 }
 function sameProfile(a, b) { return path.resolve(a).toLowerCase() === path.resolve(b).toLowerCase(); }
@@ -177,7 +199,7 @@ async function launch(profile, debug, browser) {
   await new Promise((resolve, reject) => {
     const child = spawn(executable, args, { detached: true, stdio: 'ignore' });
     child.once('error', reject);
-    child.once('spawn', () => { snapshots.delete(browser); child.unref(); resolve(); });
+    child.once('spawn', () => { snapshots.delete(path.basename(executable)); child.unref(); resolve(); });
   });
 }
 // Close only the selected managed profile through the normal window-close flow.
@@ -188,6 +210,7 @@ async function closeBrowserProfile(profile, browser) {
 $ErrorActionPreference = 'Stop'
 $expected = [IO.Path]::GetFullPath($env:RUBINI_CLOSE_PROFILE).TrimEnd('\\')
 $matches = @(Get-CimInstance Win32_Process -Filter "Name = '${exe}'" | Where-Object {
+  if (($_.ExecutablePath -eq $env:RUBINI_TEST_EXE) -ne ${browser === 'chrome-test' ? '$true' : '$false'}) { return $false }
   $line = $_.CommandLine
   if (!$line -or $line -match '(?:^|\\s)"?--type=') { return $false }
   $m = [regex]::Match($line, '(?:^|\\s)(?:"--user-data-dir=([^"]+)"|--user-data-dir(?:=|\\s+)(?:"([^"]+)"|([^\\s"]+)))(?=\\s|$)')
@@ -202,10 +225,11 @@ if (!$process.WaitForExit(20000)) { throw 'O perfil ainda está aberto.' }
 `;
   try {
     await execFileAsync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script], {
-      windowsHide: true, timeout: 25000, env: { ...process.env, RUBINI_CLOSE_PROFILE: path.resolve(profile) }
+      windowsHide: true, timeout: 25000, env: { ...process.env, RUBINI_CLOSE_PROFILE: path.resolve(profile),
+        RUBINI_TEST_EXE: testExecutable }
     });
   } catch { throw new Error(`Não foi possível fechar este perfil do ${name}. Feche a janela e tente novamente.`); }
-  snapshots.delete(browser);
+  snapshots.delete(exe);
 }
 async function waitForDebugEndpoint(profile, browser) {
   const deadline = Date.now() + 15000;

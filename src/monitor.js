@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { skillsExpression } from './skills.js';
 import { legacyExpression, planRedistribution } from './legacy-apply.js';
-import { findProfilePages, inspectProfileTargets, evaluatePage, openProfile, openLoginProfile, isProfileRunning, discoverBrowserProfiles } from './chrome.js';
+import { browserIds, browserName, findProfilePages, inspectProfileTargets, evaluatePage, openProfile, openLoginProfile, isProfileRunning, discoverBrowserProfiles } from './chrome.js';
 import { BackgroundSessions } from './background-session.js';
 import { gameWatcherExpression } from './fury-action.js';
 import { upgradeWatcherExpression } from './upgrade-hunt.js';
@@ -90,11 +90,10 @@ export class FuryMonitor {
   }
   async scan() {
     try {
-      const browsers = ['chrome', 'edge'];
-      const scans = await Promise.all(browsers.map(async browser => ({
+      const scans = await Promise.all(browserIds.map(async browser => ({
         browser, ...await discoverBrowserProfiles(browser)
       })));
-      if (scans.every(scan => scan.unavailable)) throw new Error('Não foi possível listar os processos do Chrome e do Edge.');
+      if (scans.every(scan => scan.unavailable)) throw new Error('Não foi possível listar os processos dos navegadores.');
       let imported = 0;
       for (const { browser, profiles } of scans) {
         for (const profile of profiles) {
@@ -616,7 +615,7 @@ export class FuryMonitor {
           state.identity = null;
           state.mapping = null;
         }
-        const name = account.browser === 'edge' ? 'Edge' : 'Chrome';
+        const name = browserName(account.browser);
         state.status = manual ? 'Login manual · depois use Abrir ' + name : name + ' conectado · aguardando login';
         await this.logAction(id, manual ? 'login_browser' : 'open_browser');
       }
@@ -651,7 +650,7 @@ export class FuryMonitor {
         if (state.recovery) { state.status = state.recovery; return; }
         if (pages.length) { state.status = 'Aguardando login da conta associada'; return; }
         const running = connected ? true : await isProfileRunning(this.profile(id), account.browser);
-        const name = account.browser === 'edge' ? 'Edge' : 'Chrome';
+        const name = browserName(account.browser);
         state.status = connected ? 'Aguardando página do jogo' : running === true
           ? 'Aguardando conexão · use Abrir ' + name + ' para reconectar' : 'Aguardando ' + name;
         return;
