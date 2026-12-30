@@ -926,6 +926,7 @@ const actionLabels = {
   clover: 'Bênção do Trevo',
   mill: 'Bênção do Moinho',
   bags_improvement: 'Contador de melhoria', bags_drop: 'Queda de bag',
+  legendary_drop: 'DROP LEGENDARY OU SUPERIOR',
   bags_reveal: 'Itens da bag garantida',
   bags_open: 'Abertura de bags', bags_skip: 'Pular animação', bags_equip: 'Equipar recomendados', bags_keep: 'Guardar itens',
   bags_sell: 'Venda', bags_dismantle: 'Desmanche', settings: 'Configuração alterada',
@@ -946,6 +947,17 @@ function scrollTerminalToEnd() {
 }
 function actionDetails(row) {
   const d = row.details || {}, parts = [];
+  if (row.action === 'legendary_drop') {
+    if (d.phase != null) parts.push(phaseLabel(d.phase, d.perEpisode));
+    if (d.monster != null) parts.push('Monstro · ' + d.monster);
+    if (d.source != null) parts.push('Origem · ' + d.source);
+    if (d.bagType != null) parts.push('Tipo de bag · ' + d.bagType);
+    if (d.bagId != null) parts.push('Bag #' + d.bagId);
+    if (Array.isArray(d.items)) parts.push(d.items.map(item => typeof item === 'string'
+      ? item : item.name + ' (' + item.grade + ')' +
+        (Number.isFinite(item.power) ? ' · Poder ' + (item.powerLabel || huntNumber.format(item.power)) : '')).join(', '));
+    return parts;
+  }
   if (row.action === 'live_word') {
     if (d.text) parts.push(d.text);
     if (Number.isFinite(d.elapsed)) parts.push('Envio em ' + d.elapsed + ' ms');
@@ -1014,7 +1026,8 @@ async function refreshTerminal() {
     const offset = anchor?.offsetTop;
     const lines = rows.map(row => {
       const line = el('div', terminalLine(row),
-        'terminal-line ' + (row.type === 'clear' ? 'terminal-clear' : 'terminal-action'));
+        'terminal-line ' + (row.action === 'legendary_drop' ? 'terminal-legendary' :
+          row.type === 'clear' ? 'terminal-clear' : 'terminal-action'));
       line.dataset.entry = row.accountId + ':' + row.id;
       return line;
     });

@@ -86,7 +86,7 @@ export function clearHistoryBridge(action, nickname, acknowledgement = null) {
   if (!game?.N?.fases || !Array.isArray(ri.ouvintesDeEvento)) return null;
   const key = '__rubiniClearHistory';
   let observer = globalThis[key];
-  if (!observer || observer.game !== game || observer.version !== 6 ||
+  if (!observer || observer.game !== game || observer.version !== 7 ||
       (frame.contentWindow.SITE?.servidorDoJogo && typeof game.trocaOEstado === 'function' && !observer.detachSync)) {
     const previous = observer?.game === game ? observer : null;
     if (observer) {
@@ -95,9 +95,11 @@ export function clearHistoryBridge(action, nickname, acknowledgement = null) {
       const i = observer.listeners.indexOf(observer.listener);
       if (i >= 0) observer.listeners.splice(i, 1);
     }
-    observer = { version: 6, game, listeners: ri.ouvintesDeEvento,
+    observer = { version: 7, game, listeners: ri.ouvintesDeEvento,
       entries: previous?.entries || [], seq: previous?.seq || 0,
       pendingBags: previous?.pendingBags || new Map(),
+      bagOrigins: previous?.bagOrigins || new Map(),
+      legendaryBags: previous?.legendaryBags || new Set(),
       lastPeek: previous?.lastPeek || 0,
       phase: game.e?.fase?.atual ?? null, started: null,
       session: previous?.session || Date.now() + '-' + Math.random() };
@@ -143,14 +145,47 @@ export function clearHistoryBridge(action, nickname, acknowledgement = null) {
       };
       if (event.tipo === 'bag' || event.tipo === 'bag_aberta') {
         const bag = event.bag;
+        const queuedBag = bag?.id != null ? game.e?.bags?.find(entry => entry.id === bag.id) : null;
+        const describe = value => typeof value === 'string' || typeof value === 'number'
+          ? value : value?.nome ?? value?.name ?? value?.id;
+        if (event.tipo === 'bag' && bag?.id != null) {
+          observer.bagOrigins.set(bag.id, {
+            phase: bag.fase ?? event.fase ?? observer.phase,
+            perEpisode: game.N.fases.por_regiao,
+            bagId: bag.id,
+            bagType: describe(bag.nome ?? bag.tipo ?? bag.tipo_bag ?? queuedBag?.nome ??
+              queuedBag?.tipo ?? queuedBag?.tipo_bag ?? event.tipo_bag),
+            monster: describe(bag.monstro ?? bag.especie ?? event.monstro ?? event.especie ??
+              bag.origem?.monstro ?? event.origem?.monstro),
+            source: describe(bag.origem ?? event.origem)
+          });
+          if (observer.bagOrigins.size > 500) observer.bagOrigins.delete(observer.bagOrigins.keys().next().value);
+        }
+        const origin = observer.bagOrigins.get(bag?.id) || {
+          phase: bag?.fase ?? event.fase, perEpisode: game.N.fases.por_regiao, bagId: bag?.id,
+          bagType: describe(bag?.nome ?? bag?.tipo ?? bag?.tipo_bag ?? queuedBag?.nome ??
+            queuedBag?.tipo ?? queuedBag?.tipo_bag ?? event.tipo_bag),
+          monster: describe(bag?.monstro ?? bag?.especie ?? event.monstro ?? event.especie ??
+            bag?.origem?.monstro ?? event.origem?.monstro),
+          source: describe(bag?.origem ?? event.origem)
+        };
+        const ranks = game.N?.equipamento?.raridades;
+        const rankNames = (Array.isArray(ranks) ? ranks : ranks?.linhas || [])
+          .map(rank => String(rank.nome ?? rank.id).toLowerCase());
+        const legendaryRank = rankNames.findIndex(name => ['dourado', 'legendary', 'lendario', 'lendário'].includes(name));
+        const highGrades = ['dourado', 'legendary', 'lendario', 'lendário', 'sanguine', 'grand_sanguine', 'grand sanguine'];
         const items = event.itens?.length ? event.itens : bag?.itens;
         const legendary = (Array.isArray(items) ? items : []).flatMap(item => {
           const copy = game.e?.bolsa?.find(entry => entry.id === item?.id);
           const base = game.config?.itens?.itens?.find(entry => entry.id === item?.base);
           const grade = item?.raridade ?? item?.grade ?? copy?.raridade ?? copy?.grade ?? base?.raridade;
-          const id = String(grade?.nome ?? grade ?? '').toLowerCase();
-          return ['dourado', 'legendary', 'lendario', 'lendário'].includes(id)
-            ? [item.nome || copy?.nome || base?.nome || 'Legendary'] : [];
+          const id = String(grade?.id ?? grade?.nome ?? grade ?? '').toLowerCase();
+          const rank = rankNames.indexOf(id);
+          const power = item?.forca ?? copy?.forca;
+          return highGrades.includes(id) || (legendaryRank >= 0 && rank >= legendaryRank)
+            ? [{ name: item.nome || copy?.nome || base?.nome || item?.base || 'Item desconhecido', grade: id,
+              power: Number.isFinite(power) ? power : null,
+              powerLabel: Number.isFinite(power) ? ri.poder?.(power) : null }] : [];
         });
         observer.legendaryBags ??= new Set();
         if (legendary.length && (bag?.id == null || !observer.legendaryBags.has(bag.id))) {
@@ -158,7 +193,7 @@ export function clearHistoryBridge(action, nickname, acknowledgement = null) {
           if (observer.legendaryBags.size > 500) observer.legendaryBags.delete(observer.legendaryBags.values().next().value);
           const seq = ++observer.seq;
           append({ id: observer.session + ':' + seq, seq, at: new Date(now).toISOString(),
-            type: 'action', action: 'legendary_drop', status: 'ok', details: { items: legendary } });
+            type: 'action', action: 'legendary_drop', status: 'ok', details: { ...origin, items: legendary } });
         }
       }
       if (event.tipo === 'fase_trocou' && Number.isSafeInteger(event.fase)) {

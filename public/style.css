@@ -278,6 +278,10 @@ details p { margin-top: 6px; }
 }
 .terminal-clear { color: var(--green); }
 .terminal-action { color: #b4c2ff; }
+.terminal-legendary {
+  color: #ffda78; background: #493516; border-left: 3px solid #f6bd4e;
+  padding: 3px 8px; margin: 3px 0; font-weight: 700;
+}
 .foot { font-size: 12px; margin-top: 12px; }
 dialog { background: var(--surface); color: inherit; border: 1px solid var(--border); border-radius: 14px; width: min(480px, 94vw); padding: 20px; }
 dialog::backdrop { background: #0009; }
