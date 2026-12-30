@@ -76,7 +76,7 @@ function button(label, action, className = 'secondary') {
   };
   return node;
 }
-const browserLabels = { chrome: 'Chrome', edge: 'Edge', 'chrome-test': 'Chrome Test' };
+const browserLabels = { chrome: 'Chrome' };
 async function openBrowser(id, manual = false, browser = latestAccounts.find(account => account.id === id)?.browser) {
   const name = browserLabels[browser] || 'Chrome';
   const route = 'accounts/' + id + (manual ? '/login' : '/open');
@@ -1436,27 +1436,7 @@ function renderWorkspace() {
   headActions.append(badge);
   const browserName = browserLabels[account.browser] || 'Chrome';
   if (account.source !== 'discovered') {
-    const select = el('select');
-    select.setAttribute('aria-label', 'Navegador da conta');
-    for (const [value, label] of Object.entries(browserLabels)) {
-      const option = el('option', label);
-      option.value = value;
-      select.append(option);
-    }
-    select.value = account.browser || 'chrome';
-    select.onchange = () => run(async () => {
-      select.disabled = true;
-      try { await api('accounts/' + account.id + '/update', { browser: select.value }); }
-      catch (error) { select.value = account.browser || 'chrome'; throw error; }
-      finally { select.disabled = false; }
-    });
-    headActions.append(select, button('Abrir ' + browserName, () => openBrowser(account.id), ''));
-    if (account.browser !== 'chrome-test') {
-      headActions.append(button('Chrome Test', async () => {
-        await api('accounts/' + account.id + '/update', { browser: 'chrome-test' });
-        await openBrowser(account.id, false, 'chrome-test');
-      }));
-    }
+    headActions.append(button('Abrir Chrome', () => openBrowser(account.id), ''));
   } else {
     headActions.append(el('span', browserName, 'connection-badge'));
   }

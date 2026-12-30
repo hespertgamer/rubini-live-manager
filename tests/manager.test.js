@@ -420,20 +420,22 @@ test('identifica perfil e porta apenas no processo principal do Chrome', () => {
     { profile: 'C:\\perfil teste', port: null });
 });
 
-test('Chrome Test mantém perfil próprio e a busca não importa a sessão como Chrome comum', async () => {
+test('migra navegadores antigos para Chrome preservando os cadastros e perfis no disco', async () => {
   const directory = await mkdtemp(path.join(os.tmpdir(), 'rubini-browser-'));
   try {
     const store = await new AccountStore(directory).load();
     const account = await store.create('Teste');
-    const chrome = store.profile(account);
-    await new FuryMonitor(store).changeBrowser(account.id, 'chrome-test');
+    account.browser = 'chrome-test';
+    const imported = await store.importSession(path.join(directory, 'perfil-edge'), 'Alice', 'edge');
+    await store.save();
     const restored = await new AccountStore(directory).load();
-    const profile = restored.profile(restored.get(account.id));
-    assert.equal(profile, path.join(directory, 'profiles-chrome-test', account.id));
-    assert.equal(await restored.importSession(chrome, 'Alice', 'chrome'), null);
-    assert.equal((await restored.importSession(profile, 'Alice', 'chrome-test')).id, account.id);
-    await restored.remove(account.id);
-    assert.equal(await restored.importSession(profile, 'Alice', 'chrome-test'), null);
+    assert.equal(restored.get(account.id).browser, 'chrome');
+    assert.equal(restored.profile(restored.get(account.id)), path.join(directory, 'profiles-chrome', account.id));
+    assert.equal(restored.get(imported.id).browser, 'chrome');
+    assert.equal(restored.get(imported.id).browserProfile, undefined);
+    assert.notEqual(restored.get(imported.id).source, 'discovered');
+    await assert.rejects(restored.update(account.id, { browser: 'edge' }));
+    await assert.rejects(restored.update(account.id, { browser: 'chrome-test' }));
   } finally { await rm(directory, { recursive: true, force: true }); }
 });
 

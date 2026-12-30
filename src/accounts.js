@@ -49,7 +49,18 @@ export class AccountStore {
     }
     try { this.ignored = JSON.parse(await readFile(this.ignoredFile, 'utf8')); }
     catch (error) { if (error.code !== 'ENOENT') throw error; }
-    for (const account of this.accounts) delete account.bestiarySamples;
+    let migrated = false;
+    for (const account of this.accounts) {
+      delete account.bestiarySamples;
+      if (account.browser && !browserIds.includes(account.browser)) {
+        // Preserve the old profile on disk and open a Chrome profile for this account.
+        account.browser = 'chrome';
+        delete account.browserProfile;
+        if (account.source === 'discovered') account.source = 'managed';
+        migrated = true;
+      }
+    }
+    if (migrated) await this.save();
     return this;
   }
 

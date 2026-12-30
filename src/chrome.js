@@ -2,7 +2,6 @@ import { execFile, spawn } from 'node:child_process';
 import { promisify } from 'node:util';
 import { access, mkdir, readFile } from 'node:fs/promises';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 
 const execFileAsync = promisify(execFile);
 export const GAME_URL = 'https://rubini.live/jogos/?jogar=1';
@@ -13,13 +12,8 @@ export function isGamePage(url) {
   } catch { return false; }
 }
 
-const testExecutable = process.resourcesPath && import.meta.url.includes('/app.asar/')
-  ? path.join(process.resourcesPath, 'chrome-win64', 'chrome.exe')
-  : fileURLToPath(new URL('../dist/chrome-win64/chrome.exe', import.meta.url));
 const browsers = {
-  chrome: { name: 'Chrome', folder: 'Google/Chrome', exe: 'chrome.exe', env: 'CHROME_PATH' },
-  'chrome-test': { name: 'Chrome Test', exe: 'chrome.exe', executable: testExecutable },
-  edge: { name: 'Edge', folder: 'Microsoft/Edge', exe: 'msedge.exe', env: 'EDGE_PATH' }
+  chrome: { name: 'Chrome', folder: 'Google/Chrome', exe: 'chrome.exe', env: 'CHROME_PATH' }
 };
 export const browserIds = Object.keys(browsers);
 export function browserName(browser = 'chrome') { return browserConfig(browser).name; }
@@ -28,11 +22,7 @@ function browserConfig(browser) {
   return browsers[browser];
 }
 export async function findBrowser(browser = 'chrome') {
-  const { name, folder, exe, env, executable } = browserConfig(browser);
-  if (executable) {
-    try { await access(executable); } catch { throw new Error('Chrome Test indisponível. Reinstale o Manager.'); }
-    return executable;
-  }
+  const { name, folder, exe, env } = browserConfig(browser);
   const roots = [process.env.PROGRAMFILES || 'C:\\Program Files',
     process.env['PROGRAMFILES(X86)'] || 'C:\\Program Files (x86)', process.env.LOCALAPPDATA];
   const candidates = [process.env[env], ...roots.filter(Boolean).map(root => path.join(root, folder, 'Application', exe))];
@@ -62,7 +52,7 @@ async function browserProcesses(browser) {
   if (process.platform !== 'win32') return [];
   const { exe } = browserConfig(browser);
   const processes = await processSnapshot(exe);
-  return processes?.filter(p => p.isTest === (browser === 'chrome-test')) ?? null;
+  return processes?.filter(p => !p.bundled) ?? null;
 }
 function processSnapshot(exe) {
   const cached = snapshots.get(exe);
@@ -74,8 +64,8 @@ function processSnapshot(exe) {
         const lines = stdout.split(/\r?\n/);
         const processes = [];
         for (let i = 0; i + 1 < lines.length; i += 2) {
-          const isTest = lines[i].toLowerCase() === testExecutable.toLowerCase();
-          processes.push({ isTest, parsed: parseChromeProcess(lines[i + 1]) });
+          const bundled = lines[i].toLowerCase().replaceAll('\\', '/').endsWith('/chrome-win64/chrome.exe');
+          processes.push({ bundled, parsed: parseChromeProcess(lines[i + 1]) });
         }
         return processes;
       })
@@ -118,7 +108,7 @@ async function debugEndpoint(profile, browser = 'chrome') {
     if (!port || port > 65535) return null;
     try {
       const version = await getJson(port, '/json/version');
-      const expected = browser === 'edge' ? /^(?:Edg|Microsoft Edge)\// : /^Chrome\//;
+      const expected = /^Chrome\//;
       if (!expected.test(version.Browser)) return null;
       const url = new URL(version.webSocketDebuggerUrl);
       if (url.protocol !== 'ws:' || !['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname) ||
@@ -210,7 +200,7 @@ async function closeBrowserProfile(profile, browser) {
 $ErrorActionPreference = 'Stop'
 $expected = [IO.Path]::GetFullPath($env:RUBINI_CLOSE_PROFILE).TrimEnd('\\')
 $matches = @(Get-CimInstance Win32_Process -Filter "Name = '${exe}'" | Where-Object {
-  if (($_.ExecutablePath -eq $env:RUBINI_TEST_EXE) -ne ${browser === 'chrome-test' ? '$true' : '$false'}) { return $false }
+  if ([IO.Path]::GetFileName([IO.Path]::GetDirectoryName($_.ExecutablePath)) -eq 'chrome-win64') { return $false }
   $line = $_.CommandLine
   if (!$line -or $line -match '(?:^|\\s)"?--type=') { return $false }
   $m = [regex]::Match($line, '(?:^|\\s)(?:"--user-data-dir=([^"]+)"|--user-data-dir(?:=|\\s+)(?:"([^"]+)"|([^\\s"]+)))(?=\\s|$)')
@@ -225,8 +215,7 @@ if (!$process.WaitForExit(20000)) { throw 'O perfil ainda está aberto.' }
 `;
   try {
     await execFileAsync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script], {
-      windowsHide: true, timeout: 25000, env: { ...process.env, RUBINI_CLOSE_PROFILE: path.resolve(profile),
-        RUBINI_TEST_EXE: testExecutable }
+      windowsHide: true, timeout: 25000, env: { ...process.env, RUBINI_CLOSE_PROFILE: path.resolve(profile) }
     });
   } catch { throw new Error(`Não foi possível fechar este perfil do ${name}. Feche a janela e tente novamente.`); }
   snapshots.delete(exe);
