@@ -148,11 +148,17 @@ export async function simulateSkills(game, motor, { build, automatic = false, va
         if (await compare(index + 1, total) === false) return false;
         continue;
       }
-      const after = assess(motor.juntaOTime(N, sheets));
+      const time = motor.juntaOTime(N, sheets);
+      const after = assess(time);
       const value = score(after);
       if (!Number.isFinite(value)) throw new Error('Rendimento da party indisponível.');
-      if (!best || value > best.value || (value === best.value && total < best.changes))
-        best = { value, after, changes: total, targets: [...selected] };
+      const conditional = !frenzy && build.endsWith('damage') ? (time.dano_com_frenesi ?? 0) : 0;
+      const tolerance = 1e-10 * Math.max(1, Math.abs(value));
+      const tied = best && Math.abs(value - best.value) <= tolerance;
+      if (!best || value > best.value + tolerance ||
+          (tied && (conditional < best.conditional ||
+            (conditional === best.conditional && total < best.changes))))
+        best = { value, after, conditional, changes: total, targets: [...selected] };
       if (++tested % 4000 === 0) {
         await new Promise(resolve => setTimeout(resolve, 0));
         if (!valid()) return false;

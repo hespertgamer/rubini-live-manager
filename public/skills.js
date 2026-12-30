@@ -87,6 +87,9 @@ function skillsPanel(account) {
   label.append(build);
   controls.append(label);
   let lineup = [];
+  let lastBerserk = account.identity?.berserk;
+  let simulated = false;
+  let simulating = false;
   function updateSelection() {
     view.build = build.value;
     output.replaceChildren();
@@ -100,6 +103,14 @@ function skillsPanel(account) {
   build.onchange = updateSelection;
   function update(a) {
     const names = a.identity?.connected ? (a.identity.characters || []).map(item => item.name) : [];
+    const berserk = a.identity?.berserk;
+    const changedBerserk = lastBerserk !== berserk;
+    lastBerserk = berserk;
+    if (changedBerserk && simulated) {
+      output.replaceChildren();
+      status.textContent = 'Berserker mudou. Atualizando a simulação…';
+      if (!simulating && names.length) void simulate.onclick();
+    }
     if (JSON.stringify(names) === JSON.stringify(lineup) && status.textContent) return;
     lineup = names;
     updateSelection();
@@ -167,17 +178,26 @@ function skillsPanel(account) {
     output.append(boards);
   }
   simulate.onclick = async () => {
+    if (simulating) return;
+    simulating = true;
+    simulated = true;
+    const berserkAtStart = lastBerserk;
     const selection = { action: 'simulate', build: build.value };
     simulate.disabled = true;
     output.replaceChildren();
     status.textContent = selection.build === 'sustain' ? 'Simulando Sustain…' : 'Comparando distribuições da party…';
     try {
       const result = await api(route, selection);
-      if (selection.build !== build.value || result.lineup.join() !== lineup.join()) return;
+      if (selection.build !== build.value || result.lineup.join() !== lineup.join() ||
+          berserkAtStart !== lastBerserk) return;
       status.textContent = 'Simulação da party ativa.';
       render(result);
     } catch (error) { status.textContent = error.message; }
-    finally { simulate.disabled = !lineup.length; }
+    finally {
+      simulating = false;
+      simulate.disabled = !lineup.length;
+      if (berserkAtStart !== lastBerserk && panel.isConnected && lineup.length) void simulate.onclick();
+    }
   };
   panel.append(el('h3', 'Habilidades'), controls, simulate, status, output);
   liveBindings.push(update);

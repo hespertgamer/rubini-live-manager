@@ -33,7 +33,8 @@ export function readGameIdentity(frame) {
     .filter(hero => game.e.herois[hero]?.usada === true)
     .map(hero => ({ hero, slots: slots.map((slot, index) => ({ index, name: slot.nome })) })) : [];
   const identity = { connected: true, nickname, characters, tierCatalog };
-  if (Number.isFinite(game?.v?.frenesi?.multiplicador)) identity.berserk = game.v.frenesi.multiplicador;
+  if (Number.isFinite(game?.v?.frenesi?.multiplicador))
+    identity.berserk = game.v.frenesi.ligado ? game.v.frenesi.multiplicador : 1;
   const catalog = game?.config?.itens?.itens;
   if (Array.isArray(catalog)) {
     identity.equipment = catalog.filter(item => item?.nome && item.espaco != null)

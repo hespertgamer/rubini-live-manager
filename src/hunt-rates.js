@@ -5,7 +5,7 @@ export function bestHunts(game, motor, ri, now = Date.now()) {
   const { N, e, v } = game || {};
   const current = v?.fase?.atual;
   const maximum = e?.fase?.maxima;
-  const berserk = v?.frenesi?.multiplicador;
+  const berserk = v?.frenesi?.ligado ? v.frenesi.multiplicador : 1;
   const frenzy = v?.frenesi?.ligado ? 1 : v?.frenesi?.fracao ?? e?.frenesi / N?.frenesi?.maximo;
   const stats = v?.ritmo;
   if (!motor?.ritmoDaFase || !v?.time || current !== e?.fase?.atual ||
