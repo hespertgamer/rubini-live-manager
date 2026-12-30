@@ -141,6 +141,26 @@ export function clearHistoryBridge(action, nickname, acknowledgement = null) {
         observer.entries.push(entry);
         if (observer.entries.length > 5000) observer.entries.shift();
       };
+      if (event.tipo === 'bag' || event.tipo === 'bag_aberta') {
+        const bag = event.bag;
+        const items = event.itens?.length ? event.itens : bag?.itens;
+        const legendary = (Array.isArray(items) ? items : []).flatMap(item => {
+          const copy = game.e?.bolsa?.find(entry => entry.id === item?.id);
+          const base = game.config?.itens?.itens?.find(entry => entry.id === item?.base);
+          const grade = item?.raridade ?? item?.grade ?? copy?.raridade ?? copy?.grade ?? base?.raridade;
+          const id = String(grade?.nome ?? grade ?? '').toLowerCase();
+          return ['dourado', 'legendary', 'lendario', 'lendário'].includes(id)
+            ? [item.nome || copy?.nome || base?.nome || 'Legendary'] : [];
+        });
+        observer.legendaryBags ??= new Set();
+        if (legendary.length && (bag?.id == null || !observer.legendaryBags.has(bag.id))) {
+          if (bag?.id != null) observer.legendaryBags.add(bag.id);
+          if (observer.legendaryBags.size > 500) observer.legendaryBags.delete(observer.legendaryBags.values().next().value);
+          const seq = ++observer.seq;
+          append({ id: observer.session + ':' + seq, seq, at: new Date(now).toISOString(),
+            type: 'action', action: 'legendary_drop', status: 'ok', details: { items: legendary } });
+        }
+      }
       if (event.tipo === 'fase_trocou' && Number.isSafeInteger(event.fase)) {
         observer.phase = event.fase; observer.started = now; return;
       }

@@ -1521,8 +1521,25 @@ function renderWorkspace() {
   if (account.historyError) content.append(el('p', account.historyError, 'warning'));
   panel.append(content); list.append(panel);
 }
+const legendaryCounts = new Map();
+let legendaryPlayback = Promise.resolve();
+function playLegendaryAlerts(accounts) {
+  for (const account of accounts) {
+    const count = account.legendaryAlerts || 0;
+    const previous = legendaryCounts.get(account.id) ?? 0;
+    legendaryCounts.set(account.id, count);
+    for (let i = previous; i < count; i++) {
+      legendaryPlayback = legendaryPlayback.then(() => new Promise(resolve => {
+        const sound = new Audio('assets/legendary.mp3');
+        sound.onended = sound.onerror = resolve;
+        sound.play().catch(resolve);
+      }));
+    }
+  }
+}
 async function refresh() {
   const [accounts, discovery] = await Promise.all([api('accounts'), api('discovery')]);
+  playLegendaryAlerts(accounts);
   latestAccounts = accounts;
   const discoveryStatus = document.querySelector('#discovery-status');
   discoveryStatus.hidden = !discovery.status?.startsWith('Falha na busca:');

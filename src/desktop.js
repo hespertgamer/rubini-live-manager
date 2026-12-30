@@ -138,7 +138,8 @@ if (!app.requestSingleInstanceLock()) {
       icon: path.join(root, 'public/assets/rubini-icon.png'),
       title: 'Rubini Live Manager', backgroundColor: '#11131a',
       webPreferences: { preload: path.join(root, 'src/preload.cjs'), contextIsolation: true,
-        nodeIntegration: false, sandbox: true, backgroundThrottling: false } });
+        nodeIntegration: false, sandbox: true, backgroundThrottling: false,
+        autoplayPolicy: 'no-user-gesture-required' } });
     window.once('closed', () => {
       window = null;
       // The hidden Twitch window belongs to the manager and must not keep it alive.

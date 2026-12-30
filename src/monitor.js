@@ -308,6 +308,15 @@ export class FuryMonitor {
       const batch = await evaluatePage(page, clearHistoryExpression('peek', nickname));
       if (!batch?.entries?.length) return;
       await this.history.add(id, batch.entries);
+      const state = this.state(id);
+      for (const entry of batch.entries) {
+        if (entry.action === 'legendary_drop' &&
+            (state.legendarySession !== batch.session || entry.seq > (state.legendarySequence ?? 0))) {
+          state.legendarySession = batch.session;
+          state.legendarySequence = entry.seq;
+          state.legendaryAlerts = (state.legendaryAlerts || 0) + 1;
+        }
+      }
       await evaluatePage(page, clearHistoryExpression('ack', nickname, {
         session: batch.session, seq: batch.entries.at(-1).seq
       }));
