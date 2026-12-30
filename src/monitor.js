@@ -216,6 +216,7 @@ export class FuryMonitor {
     if (!snapshot?.ok) throw new Error(snapshot?.reason || 'Não foi possível consultar o tabuleiro.');
     const options = planRedistribution(plan.board, plan.target, snapshot.price, snapshot.resetPrice, snapshot.balance);
     if (plan.progress) {
+      options.switchBoard = null;
       const { spent, resetCost, method } = plan.progress;
       options.savings = method === 'nodes' ? Math.max(0, resetCost - spent - options.nodes.cost) : 0;
     }
@@ -224,18 +225,19 @@ export class FuryMonitor {
     plan.quote = { quote, options };
     const { balance, price, savings, reset, nodes } = options;
     return { quote, balance, price, savings, previousSpend: plan.progress?.spent,
+      montage: plan.board.montage, switchBoard: options.switchBoard && { number: options.switchBoard.number, cost: 0 },
       reset: { cost: reset.cost, removed: reset.removed, added: reset.added },
       nodes: { cost: nodes.cost, removed: nodes.removed, added: nodes.added } };
   }
   async applyLegacy(id, quote, method) {
     const plan = this.legacyPlans.get(id);
-    if (!plan?.quote || plan.quote.quote !== quote || !['nodes', 'reset'].includes(method) ||
+    if (!plan?.quote || plan.quote.quote !== quote || !['nodes', 'reset', 'switchBoard'].includes(method) ||
         this.eventPages.get(id) !== plan.page || this.removing.has(id) || this.legacyBusy.has(id) || this.busy.has('open:' + id))
       throw new Error('Confirmação inválida ou expirada. Confira a simulação.');
     const { options } = plan.quote;
     const choice = options[method];
     if (plan.progress && method === 'reset') throw new Error('A continuação usa apenas os nós restantes.');
-    if ((!choice.removed && !choice.added) || (method === 'reset' && !choice.removed))
+    if (!choice || (method !== 'switchBoard' && !choice.removed && !choice.added) || (method === 'reset' && !choice.removed))
       throw new Error('Não há alterações para aplicar.');
     if (choice.cost > options.balance) throw new Error('Saldo de gold insuficiente.');
     this.legacyPlans.delete(id);
@@ -252,7 +254,8 @@ export class FuryMonitor {
       }
       const state = this.state(id);
       if (result?.board && state.identity) state.identity.legacy = result.board;
-      const details = { method: method === 'nodes' ? 'Por nós' : 'Reset completo',
+      const details = { method: method === 'switchBoard' ? 'Montagem ' + (choice.number + 1) :
+        method === 'nodes' ? 'Por nós' : 'Reset completo',
         spent: Number.isFinite(result?.charged) ? { moedas: result.charged } : undefined,
         balance: result?.balance };
       if (!result?.ok) {
@@ -260,7 +263,8 @@ export class FuryMonitor {
         await this.logAction(id, 'legacy', 'interrompido', { ...details, reason });
         const progress = result?.completed === 1 ? '1 alteração confirmada. ' :
           result?.completed ? result.completed + ' alterações confirmadas. ' : '';
-        if (!result?.completed || !result.board) throw new Error(progress + reason);
+        if (!result?.completed || !result.board || result.board.montage !== plan.board.montage)
+          throw new Error(progress + reason);
         // Keep the original target, but invalidate the consumed confirmation.
         // A continuation must be quoted against the newly confirmed board.
         const previous = plan.progress || { spent: 0, resetCost: options.reset.cost, method };
@@ -293,7 +297,7 @@ export class FuryMonitor {
     const grade = catalog && typeof request.grade === 'string' ? request.grade.slice(0, 80) : undefined;
     const slot = catalog && typeof request.slot === 'string' ? request.slot.slice(0, 80) : undefined;
     for (const page of await findProfilePages(this.profile(id), account.browser)) {
-      const result = await evaluatePage(page, lootExpression(nickname, { query, itemId,
+      const result = await evaluatePage(page, lootExpression(nickname, { query, itemId, uniqueOnly: request.uniqueOnly === true,
         grades: request?.grades === true, catalog, grade, slot }), { awaitPromise: true, timeout: 30000 });
       if (result?.ok) return result;
     }
@@ -328,7 +332,8 @@ export class FuryMonitor {
     if (result.ok) {
       if (state.identity?.[key]) state.identity[key].seconds = result.seconds;
       await this.logAction(id, key, result.awaitingConfirmation ? 'aguardando confirmação' : 'ok',
-        { spent: result.spent, balance: result.balance, seconds: result.seconds });
+        { spent: result.spent, moedas: result.spent?.moedas ?? result.moedas,
+          balance: result.balance, seconds: result.seconds });
     } else {
       await this.logAction(id, key, result.uncertain ? 'incerta' : 'recusada',
         { reason: result.reason, spent: result.spent, balance: result.balance });
@@ -470,6 +475,9 @@ export class FuryMonitor {
           if (upgrade) state.hunt = { mode: 'upgrade', status };
         }
       }
+      // Read the current rules after the asynchronous hunt and migration checks.
+      settings.inventoryRules = account.inventoryRules;
+      settings.bagPowerLimit = account.bagPowerLimit;
       const result = await evaluatePage(page, combatExpression(settings));
       for (const purchase of result.purchases || [])
         await this.recordBlessing(id, state, purchase.key, purchase);

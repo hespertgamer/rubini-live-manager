@@ -5,6 +5,7 @@ import { bestHunts, HUNT_INTERVAL_MS, improvementCounter } from './hunt-rates.js
 import { upgradePower } from './upgrade-power.js';
 import { canBuyBlessing, hasSustain } from './owl.js';
 import { inspectTier, tierAttemptKey, tierResource } from './tier.js';
+import { protectionHelpers } from './inventory-protection.js';
 
 export function itemName(value) {
   const name = typeof value === 'string' ? value.trim().replace(/\s+/g, ' ') : '';
@@ -230,7 +231,7 @@ function hasAvailableClearSpending(combat, game, frame) {
   if (!combat.selections?.length) return false;
   const motor = frame.contentWindow.MotorRubiniIdle;
   if (!motor?.gastosDoTier) return true; // Wait for the game to expose forge data.
-  const { candidates } = inspectTier(game, motor, combat.selections);
+  const { candidates } = inspectTier(game, motor, combat.selections, combat);
   return candidates.some(candidate => {
     const key = tierAttemptKey(candidate);
     const wait = combat.waitingFunds?.get(key);
@@ -270,8 +271,9 @@ function checkFarmImprovement(watcher, cycle, frame, guarantee) {
     if (!Array.isArray(cycle.listeners) || !game.N.arvore?.nos || !motor?.timeDe || !motor?.juntaOTime || !motor?.visao)
       return report('Aguardando as habilidades e os eventos de combate do jogo.');
     if (game.v.em_campo.length !== 3 || !Object.keys(sustain).every(hero =>
-      game.v.em_campo.includes(hero) && game.v.herois?.[hero]?.pontos === 14))
-      return report('Sustain exige Knight, Druid e Sorcerer com 14 pontos cada.');
+      game.v.em_campo.includes(hero) && Number.isSafeInteger(game.v.herois?.[hero]?.pontos) &&
+      game.v.herois[hero].pontos >= 14))
+      return report('Sustain exige Knight, Druid e Sorcerer com pelo menos 14 pontos cada.');
     const destination = clearDestination(fase, cycle.settings.clearPhase);
     if (destination == null) return report('Aguardando a primeira fase vencida.');
     cycle.origin = fase.atual;
@@ -557,7 +559,7 @@ function watchUpgrade(upgrade, nickname) {
 }
 
 export const upgradeWatcherExpression = (upgrade, nickname) => {
-  const helpers = [huntSkillKey, updateHuntSkills, improvementCounter, bestHunts, upgradePower, furyFrame, itemName, phaseNumber, lockedItems, resolvePair, stopUpgrade, startUpgrade,
+  const helpers = [...protectionHelpers, huntSkillKey, updateHuntSkills, improvementCounter, bestHunts, upgradePower, furyFrame, itemName, phaseNumber, lockedItems, resolvePair, stopUpgrade, startUpgrade,
     upgradeAuxCandidates, upgradeAuxFits, upgradeCommand, hasSustain, canBuyBlessing, inspectTier, tierAttemptKey, tierResource,
     receivedImprovement, hasAvailableClearSpending, clearDestination,
     checkFarmImprovement, checkUpgrade];

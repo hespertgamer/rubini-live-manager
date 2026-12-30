@@ -1,7 +1,29 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import vm from 'node:vm';
-import { calculateLootOdds, calculateLootSources, lootExpression } from '../src/loot.js';
+import { calculateLootOdds, calculateLootSources, itemGrade, lootExpression } from '../src/loot.js';
+
+test('redistribui espaços inválidos por vocação, inclusive para o primeiro item forçado', () => {
+  const grade = { nome: 'dourado' };
+  const N = { hunts: [{}], fases: { por_regiao: 10 }, bag: { itens_min: 1, itens_max: 1 },
+    bau: { itens: 1 }, equipamento: { raridades: [grade], espacos: [{ nome: 'arma' }, { nome: 'anel' }] } };
+  const config = { itens: { itens: [
+    { id: 'ring', grade: 'dourado', espaco: 'anel' },
+    { id: 'sword', grade: 'dourado', espaco: 'arma', vocacoes: ['Knight'] }
+  ] } };
+  const motor = { chancesDeGrade: () => [[grade, 1]],
+    escolheItemDoCatalogo: (_, __, p) => ({ id: p.espaco === 1 ? 'ring' : 'sword' }) };
+  const args = [motor, N, config, ['Knight', 'Druid'], 0, 'ring', 10];
+  assert.equal(calculateLootOdds(...args)[0].probability, 0.75);
+  const sources = calculateLootSources(...args, { forced: { hero: 'Druid', slot: 0 } });
+  assert.equal(sources.find(s => s.id === 'bag').rows[0].probability, 1);
+  assert.equal(sources.find(s => s.id === 'chest').rows[0].probability, 0.75);
+  N.unicos = { itens: [{ item: 'ring', regiao_do_boss: 1 }], chance: 0.05, sobe_depois_de: 20, garantido_em: 60 };
+  const unique = calculateLootSources(...args, { uniqueOnly: true });
+  assert.deepEqual(unique.map(s => s.id), ['unique']);
+  assert.equal(unique[0].rows[0].probability, 0.05);
+  assert.equal(calculateLootSources(...args, { uniqueOnly: true, uniqueDropped: true })[0].rows[0].probability, 0);
+});
 
 test('ordena regiões pela chance conjunta de raridade, herói e espaço', () => {
   const numbers = { hunts: [{}, {}], fases: { por_regiao: 10 }, equipamento: { espacos: [{}, {}] } };
@@ -38,6 +60,11 @@ test('busca catálogo somente na conta conectada', () => {
   assert.equal(grades('Conta').grades[1].color, '#F6D27A');
   assert.equal(vm.runInNewContext(lootExpression('Conta', { query: 'Soulbastion' }), context).items[0].grade, 'Legendary');
   assert.equal(grades('Outra').ok, false);
+  game.N.unicos = { itens: [{ item: 'boots' }] };
+  assert.equal(search('Conta').items[0].grade, 'Única');
+  assert.equal(grades('Conta').grades.at(-1).id, 'unica');
+  assert.equal(itemGrade({ unico: true, raridade: 'raro' }), 'unica');
+  assert.equal(itemGrade({ unico: false, raridade: 'raro' }), 'raro');
 });
 
 test('explora grades e partes com imagens locais do jogo e rejeita filtros inválidos', async () => {

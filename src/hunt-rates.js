@@ -5,8 +5,10 @@ export function bestHunts(game, motor, ri, now = Date.now()) {
   const { N, e, v } = game || {};
   const current = v?.fase?.atual;
   const maximum = e?.fase?.maxima;
-  const berserk = v?.frenesi?.ligado ? v.frenesi.multiplicador : 1;
-  const frenzy = v?.frenesi?.ligado ? 1 : v?.frenesi?.fracao ?? e?.frenesi / N?.frenesi?.maximo;
+  const berserk = v?.frenesi?.ligado === false ? 1 : v?.frenesi?.multiplicador ?? 1;
+  const fullSpeed = N?.frenesi?.multiplicador_cheia;
+  const frenzy = v?.frenesi?.do_presente && fullSpeed > 1 ? (v.frenesi.multiplicador - 1) / (fullSpeed - 1)
+    : v?.frenesi?.ligado ? 1 : v?.frenesi?.fracao ?? e?.frenesi / N?.frenesi?.maximo;
   const stats = v?.ritmo;
   if (!motor?.ritmoDaFase || !v?.time || current !== e?.fase?.atual ||
       !Number.isSafeInteger(N?.fases?.por_regiao) || N.fases.por_regiao < 1 ||
@@ -42,6 +44,31 @@ export function bestHunts(game, motor, ri, now = Date.now()) {
   // The current phase exposes both raw rewards and the totals including account bonuses.
   const rewardMultiplier = field => stats.bruto?.[field] > 0 && Number.isFinite(stats[field])
     ? stats[field] / stats.bruto[field] : 1 + stats['bonus_de_' + field];
+  // The game's displayed rate applies the ordinary monster cap to all rewards.
+  // Bosses and champions use the full Berserk speed as their cap instead.
+  const gifts = e.presentes || [];
+  const cap = N.bencao_do_painel?.teto_x;
+  const speed = 1 + frenzy * (fullSpeed - 1);
+  const timing = e.contadores?.presente;
+  const measuredSpeed = timing?.passou_s > 0 && timing.sem_nada_s > 0 ? timing.sem_nada_s / timing.passou_s : 1;
+  const giftCorrection = (field, raw, phase) => {
+    if (!gifts.length || !Number.isFinite(cap) || !Number.isFinite(speed) || field === 'bags') return 1;
+    const gift = Math.max(1, ...gifts.map(p => p.tipos?.[field] || 1));
+    if (gift <= 1) return 1;
+    const multiplier = limit => Math.max(1, Math.min(gift, cap / Math.min(speed, limit)));
+    const normal = multiplier(Math.max(fullSpeed, measuredSpeed));
+    const boss = multiplier(fullSpeed);
+    const waves = raw['parte_das_ondas_' + field];
+    if (boss === normal || !Number.isFinite(waves)) return 1;
+    const champion = N.ondas?.hordas?.campeao;
+    const share = (field === 'xp' ? champion?.parte_da_xp_do_boss : champion?.parte_das_moedas_do_boss) || 0;
+    const finale = N.boss_fim_de_regiao;
+    const extra = field === 'moedas' && phase % N.fases.por_regiao === 0 && finale?.so_na_primeira_vez === false
+      ? finale.moedas_x || 1 : 1;
+    const championShare = raw.fases > 0 && share < 1 ? (1 - waves) * share / ((1 - share) * extra) : 0;
+    const special = Math.min(1, 1 - waves + championShare);
+    return 1 + special * (boss / normal - 1);
+  };
   const metrics = [
     ['exp', 'xp', rewardMultiplier('xp')],
     ['gold', 'moedas', rewardMultiplier('moedas')],
@@ -99,7 +126,7 @@ export function bestHunts(game, motor, ri, now = Date.now()) {
     }
     observer.storageKey ||= '__rubiniHuntSamples:' + (globalThis.SITE?.estadoDaSessao?.()?.nick || '');
     const build = JSON.stringify([v.frenesi?.multiplicador, game.velocidade,
-      stats.bonus_de_xp, stats.bonus_de_moedas, names.map(name => {
+      stats.bonus_de_xp, stats.bonus_de_moedas, gifts.map(p => p.tipos), names.map(name => {
         const hero = v.herois[name];
         return [name, hero.outfit_ativa, hero.equip?.map(slot => [slot.item?.id, slot.item?.tier]),
           Object.values(hero.nos || {}).map(tree => tree.map(node => node.ligado))];
@@ -225,7 +252,7 @@ export function bestHunts(game, motor, ri, now = Date.now()) {
       (power > 0 && required > 0 && required <= power * 1.33);
     const rates = {};
     for (const [mode, field, multiplier] of metrics) {
-      const value = raw[field] * (useStats ? 1 : multiplier);
+      const value = raw[field] * (useStats ? 1 : multiplier) * giftCorrection(field, useStats ? stats.bruto || stats : raw, phase);
       if (Number.isFinite(value)) rates[mode] = value;
     }
     candidates.push({ phase, sample, safe: withinPower, ratio, required, rates, failed });
@@ -259,7 +286,7 @@ export function bestHunts(game, motor, ri, now = Date.now()) {
     hunts[mode] = { phase: best?.phase, rate: best?.rate, currentRate, measured: !!measured,
       measuredRate: measured ? active[mode] : undefined,
       instantRate: sessionRates?.instant?.[mode],
-      combinedRate: combined ? combined[field] * multiplier : undefined,
+      combinedRate: combined ? combined[field] * multiplier * giftCorrection(field, combined, current) : undefined,
       top: distinct.map(({ score, ...item }) => item) };
   }
   return hunts;

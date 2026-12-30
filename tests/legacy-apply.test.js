@@ -45,6 +45,42 @@ function session(points = 5) {
   return { game, context, commands };
 }
 
+test('troca gratuitamente para uma montagem idêntica ao destino e rejeita uma troca de origem', async () => {
+  const { game, commands, context } = session();
+  const legacy = game.v.legacy;
+  const target = [3, 13, 35];
+  legacy.montagens = [
+    { n: 0, em_uso: true, pode: true, casas: [3, 15, 35] },
+    { n: 1, em_uso: false, pode: true, casas: target },
+    { n: 2, em_uso: false, pode: true, casas: [3, 15, 35] }
+  ];
+  const board = readLegacy(game);
+  const plan = planRedistribution(board, target, 100, 300, 0);
+  assert.equal(plan.switchBoard.cost, 0);
+  const request = { board, target, price: 100, resetPrice: 300, ...plan.switchBoard };
+  const run = () => vm.runInNewContext(legacyExpression('Conta', request), context);
+  legacy.montagens[0].em_uso = false;
+  legacy.montagens[2].em_uso = true;
+  assert.equal((await run()).ok, false);
+  assert.equal(commands.length, 0);
+  legacy.montagens[0].em_uso = true;
+  legacy.montagens[2].em_uso = false;
+  game.e.conta.moedas = 0;
+  game.cmd = ({ tipo, n }) => {
+    commands.push(tipo);
+    legacy.montagens.forEach(m => { m.em_uso = m.n === n; });
+    legacy.casas.forEach(tile => { tile.acesa = target.includes(tile.i); });
+    legacy.pontos_livres = legacy.pontos_ganhos - legacy.casas.reduce((sum, tile) =>
+      sum + (tile.acesa ? tile.custo : 0), 0);
+    return { ok: true, eventos: [{ tipo: 'montagem_em_uso', n }] };
+  };
+  const result = await run();
+  assert.equal(result.ok, true);
+  assert.equal(result.charged, 0);
+  assert.equal(result.board.montage, 1);
+  assert.deepEqual(commands, ['usar_montagem']);
+});
+
 test('acende uma ligação antes de remover o nó de dois pontos, cobrando por casa', () => {
   const { game } = session();
   const target = [3, 13, 35];

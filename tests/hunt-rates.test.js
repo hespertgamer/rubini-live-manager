@@ -80,6 +80,31 @@ test('recupera uma sessão de coleta criada antes da janela móvel', () => {
   }
 });
 
+test('aplica o limite de presentes de boss e campeão à parte correspondente do rendimento', () => {
+  const game = {
+    N: { fases: { por_regiao: 10 }, frenesi: { maximo: 100, multiplicador_cheia: 2 },
+      bencao_do_painel: { teto_x: 6 }, ondas: { hordas: { campeao: {
+        parte_da_xp_do_boss: 0.25, parte_das_moedas_do_boss: 0.25
+      } } } },
+    e: { fase: { atual: 1, maxima: 2 }, frenesi: 0, presentes: [{ tipos: { velocidade: 4, xp: 3, moedas: 2 } }],
+      contadores: { presente: { passou_s: 1, sem_nada_s: 4 } } },
+    v: { fase: { atual: 1 }, time: {}, frenesi: { ligado: true, do_presente: true, multiplicador: 4 },
+      ritmo: { xp: 150, moedas: 150, bags: 1, bruto: {
+        xp: 100, moedas: 100, fases: 1, parte_das_ondas_xp: 0.7, parte_das_ondas_moedas: 0.7
+      } } }
+  };
+  const motor = { ritmoDaFase: (_n, _t, _phase, frenzy) => {
+    assert.equal(frenzy, 3);
+    return { xp: 100, moedas: 100, bags: 1, fases: 1, parte_das_ondas_xp: 0.4, parte_das_ondas_moedas: 0.4 };
+  } };
+  const result = bestHunts(game, motor);
+  assert.ok(Math.abs(result.exp.currentRate - 210) < 1e-9);
+  assert.ok(Math.abs(result.gold.currentRate - 170) < 1e-9);
+  assert.ok(Math.abs(result.exp.rate - 270) < 1e-9);
+  assert.ok(Math.abs(result.gold.rate - 190) < 1e-9);
+  assert.equal(result.bag.rate, 1);
+});
+
 test('projeta o ciclo da Fúria com Berserk em todas as fases', () => {
   const game = {
     N: { fases: { por_regiao: 1 }, frenesi: { maximo: 100, multiplicador_cheia: 2 },

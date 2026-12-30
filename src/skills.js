@@ -7,10 +7,38 @@ export const sustain = {
   Sorcerer: { fogo: 0, energia: 6, gelo: 8 }
 };
 
+// The game exposes skill counts as non-enumerable properties.
+function readSkillCounts(nodes, branches) {
+  return Object.fromEntries(Object.getOwnPropertyNames(branches || {}).sort().map(name => [name, nodes?.[name]]));
+}
+
+function sustainTarget(hero, points, current, branches) {
+  const target = { ...sustain[hero] };
+  const names = Object.keys(target);
+  if (!Number.isSafeInteger(points) || points < 14 ||
+      names.length !== Object.keys(branches).length ||
+      names.some(name => !branches[name] || target[name] > branches[name].length))
+    throw new Error('A build Sustain exige os três ramos originais e pelo menos 14 pontos por herói.');
+  let remaining = points - 14;
+  // Keep already invested surplus points where possible.
+  for (const name of names) {
+    const extra = Math.min(remaining, Math.max(0, current[name] - target[name]));
+    target[name] += extra;
+    remaining -= extra;
+  }
+  for (const name of names) {
+    const extra = Math.min(remaining, branches[name].length - target[name]);
+    target[name] += extra;
+    remaining -= extra;
+  }
+  if (remaining) throw new Error('Os pontos excedem a capacidade da árvore de habilidades.');
+  return target;
+}
+
 function partySignature(state, names, includeTrees = true) {
   return JSON.stringify([state.legacy, names.map(name => {
     const { level, equip, outfit_ativa, nos } = state.herois[name];
-    return [level, equip, outfit_ativa, includeTrees ? nos : null];
+    return [level, equip, outfit_ativa, includeTrees ? readSkillCounts(nos, nos) : null];
   })]);
 }
 
@@ -41,6 +69,9 @@ export async function simulateSkills(game, motor, { build, automatic = false, va
   const lineup = [...v.em_campo];
   const fixed = build === 'sustain';
   const bench = automatic || fixed ? [] : Object.keys(state.herois).filter(hero => !lineup.includes(hero) && state.herois[hero].usada);
+  for (const hero of [...lineup, ...bench]) {
+    state.herois[hero].nos = readSkillCounts(game.e.herois[hero].nos, N.arvore.nos[hero]);
+  }
   const signature = partySignature(state, [...lineup, ...bench]);
   if (!skillBuilds.includes(build)) throw new Error('Escolha uma build válida.');
   if (fixed && (lineup.length !== 3 || !Object.keys(sustain).every(hero => lineup.includes(hero))))
@@ -57,15 +88,15 @@ export async function simulateSkills(game, motor, { build, automatic = false, va
       name, nodes: nodes.map(node => ({ name: node.nome, effects: node.efeitos ||
         (lineup.length > 1 ? node.em_grupo : node.sozinho) || {} }))
     }));
-    if (fixed && (points !== 14 || rows.length !== Object.keys(sustain[hero]).length ||
-        rows.some(({ name, nodes }) => !Object.hasOwn(sustain[hero], name) || sustain[hero][name] > nodes.length)))
-      throw new Error('A build Sustain exige 14 pontos e os três ramos originais de cada herói.');
-    trees[hero] = { hero, points, current, rows, choices: fixed ? [sustain[hero]] : allocations(branches, points) };
+    trees[hero] = { hero, points, current, rows,
+      choices: fixed ? [sustainTarget(hero, points, current, branches)] : allocations(branches, points) };
   }
   const phase = state.fase.atual;
   const huntReference = 12 * N.fases.por_regiao + 1;
   // Conditional bonuses only contribute while Berserker is active in the game.
-  const frenzy = v.frenesi?.ligado ? (v.frenesi.fracao ?? 1) : 0;
+  const frenzy = v.frenesi?.do_presente && N.frenesi.multiplicador_cheia > 1
+    ? (v.frenesi.multiplicador - 1) / (N.frenesi.multiplicador_cheia - 1)
+    : v.frenesi?.ligado ? (v.frenesi.fracao ?? 1) : 0;
   const boss = build.startsWith('boss-');
   const multiplier = boss ? N.frenesi.no_boss_cheia ?? N.frenesi.multiplicador_cheia : N.frenesi.multiplicador_cheia;
   const speed = 1 + frenzy * (multiplier - 1);
@@ -113,7 +144,7 @@ export async function simulateSkills(game, motor, { build, automatic = false, va
     return { hero, points, rows, current, target };
   };
   if (fixed) {
-    const heroes = lineup.map(hero => include(hero, sustain[hero]));
+    const heroes = lineup.map(hero => include(hero, trees[hero].choices[0]));
     for (const { hero, target } of heroes) state.herois[hero].nos = target;
     return { build, lineup, heroes, before, after: assess(motor.timeDe(N, state)), tested: 1,
       suggestion: null, signature, bench, phase, perEpisode: N.fases.por_regiao };
@@ -155,10 +186,12 @@ export async function simulateSkills(game, motor, { build, automatic = false, va
       const conditional = !frenzy && build.endsWith('damage') ? (time.dano_com_frenesi ?? 0) : 0;
       const tolerance = 1e-10 * Math.max(1, Math.abs(value));
       const tied = best && Math.abs(value - best.value) <= tolerance;
+      const damage = build === 'hunt-damage' ? after.dps : 0;
       if (!best || value > best.value + tolerance ||
           (tied && (conditional < best.conditional ||
-            (conditional === best.conditional && total < best.changes))))
-        best = { value, after, conditional, changes: total, targets: [...selected] };
+            (conditional === best.conditional && (damage > best.damage ||
+              (damage === best.damage && total < best.changes))))))
+        best = { value, after, conditional, damage, changes: total, targets: [...selected] };
       if (++tested % 4000 === 0) {
         await new Promise(resolve => setTimeout(resolve, 0));
         if (!valid()) return false;
@@ -226,7 +259,7 @@ async function applySkillPlan(game, request, connected) {
     heroes.every(({ hero, points }) => game.v.herois[hero].pontos === points &&
       Object.entries(expected.get(hero)).every(([name, count]) => game.e.herois[hero].nos[name] === count));
   if (!matches() || game.e.fase.atual !== plan.phase ||
-      partySignature(JSON.parse(JSON.stringify(game.e)), [...plan.lineup, ...plan.bench]) !== plan.signature)
+      partySignature(game.e, [...plan.lineup, ...plan.bench]) !== plan.signature)
     return { ok: false, reason: 'A formação, a fase, o equipamento ou os pontos mudaram. Simule novamente.' };
   if (swap && (game.e.elenco[swap.slot] !== swap.outgoing || game.v.grupo?.pode_trocar === false))
     return { ok: false, reason: 'A troca está indisponível durante boss ou raid. Tente após o combate.' };
@@ -273,6 +306,8 @@ export const skillHelpers = `const spendingSnapshot = ${spendingSnapshot};
   const spendingResult = ${spendingResult};
   const skillBuilds = ${JSON.stringify(skillBuilds)};
   const sustain = ${JSON.stringify(sustain)};
+  const readSkillCounts = ${readSkillCounts};
+  const sustainTarget = ${sustainTarget};
   const partySignature = ${partySignature};
   const allocations = ${allocations};
   const simulateSkills = ${simulateSkills};

@@ -2,6 +2,7 @@ import { inspectTier, submitTier, tierAttemptKey, tierResource } from './tier.js
 import { spendingSnapshot, spendingResult } from './spending.js';
 import { buyAfterClear, buyBlessing, canBuyBlessing, hasSustain } from './owl.js';
 import { sustain } from './skills.js';
+import { protectionHelpers } from './inventory-protection.js';
 
 export function clearDestination(phase, choice) {
   if (choice !== 'won' || phase.venceu_a_ultima) return phase.maxima;
@@ -94,6 +95,8 @@ export function watchGame(settings) {
   watcher.raidResults ??= [];
   watcher.purchases ??= [];
   watcher.blessings = settings.blessings || [];
+  watcher.inventoryRules = settings.inventoryRules;
+  watcher.bagPowerLimit = settings.bagPowerLimit;
   const clearPhase = settings.clearPhase ?? 'latest';
   if (watcher.clearPhase !== clearPhase) watcher.spending = null;
   watcher.clearPhase = clearPhase;
@@ -299,7 +302,7 @@ function checkSpending(watcher, snapshot) {
 }
 
 function checkTier(watcher, { game, motor, state, frame }) {
-  const { candidates, diagnostics } = inspectTier(game, motor, watcher.selections);
+  const { candidates, diagnostics } = inspectTier(game, motor, watcher.selections, watcher);
   const candidate = candidates.find(item => {
     const key = tierAttemptKey(item);
     if (watcher.attempts.has(key)) return false;
@@ -345,7 +348,7 @@ function checkTier(watcher, { game, motor, state, frame }) {
 }
 
 export const gameWatcherExpression = settings => {
-  const helpers = [spendingSnapshot, spendingResult, isBossOrRaidFight, furyFrame, activateFury, inspectTier, submitTier, tierAttemptKey, tierResource,
+  const helpers = [...protectionHelpers, spendingSnapshot, spendingResult, isBossOrRaidFight, furyFrame, activateFury, inspectTier, submitTier, tierAttemptKey, tierResource,
     readGameSnapshot, checkFury, checkTier, checkRaid, checkSpending, confirmSpending, stopSpending, clearDestination,
     hasSustain, canBuyBlessing, buyBlessing, buyAfterClear];
   return '(() => { const sustain = ' + JSON.stringify(sustain) + '; ' + helpers.map(fn => fn.toString()).join('\n') +

@@ -1,4 +1,5 @@
 import { spendingSnapshot, spendingResult } from './spending.js';
+import { inventoryProtection, protectionHelpers } from './inventory-protection.js';
 
 export function validTierSelections(value) {
   return Array.isArray(value) && value.length <= 256 && value.every(s =>
@@ -41,9 +42,14 @@ export function tierResource(reason) {
   return null;
 }
 
-export function inspectTier(game, motor, selections) {
+export function inspectTier(game, motor, selections, protection = globalThis.window?.__rubiniGame) {
   const candidates = [], diagnostics = [];
   const upgrade = globalThis.window?.__rubiniUpgrade;
+  const rules = protection?.inventoryRules;
+  const deny = [...(rules?.sell?.deny || []), ...(rules?.dismantle?.deny || [])];
+  const bag = new Map((game.v.bolsa || []).map(item => [item?.id, item]));
+  const rawBag = game.e.bolsa && new Map(game.e.bolsa.map(item => [item?.id, item]));
+  const protectedItem = inventoryProtection(game, deny, protection?.bagPowerLimit, game.v.bolsa || [], rawBag);
   for (const selection of selections) {
     const { hero, slot } = selection;
     if (!Number.isSafeInteger(slot) || slot < 0 || slot >= (game.N?.equipamento?.espacos?.length || 0)) continue;
@@ -78,7 +84,11 @@ export function inspectTier(game, motor, selections) {
     diagnostic.copies = donors.length;
     diagnostic.reason = donors.length ? 'Cópias indisponíveis ou marcadas' : 'Jogo não reconheceu cópia compatível';
     for (const donor of donors) {
-      if (donor?.marcado !== false || !game.v.bolsa?.some(copy => copy?.id === donor.id)) continue;
+      if (donor?.marcado !== false || !bag.has(donor.id)) continue;
+      if (protectedItem(bag.get(donor.id))) {
+        if (diagnostic.reason !== 'Cópia disponível') diagnostic.reason = 'Cópias protegidas no inventário';
+        continue;
+      }
       diagnostic.reason = 'Cópia disponível';
       candidates.push({ hero, slot, id: item.id, tier: item.tier, gasta: donor.id, cost, chance: item.chance_do_tier });
     }
@@ -110,5 +120,6 @@ export async function submitTier(game, candidate) {
 }
 
 export const tierExpression = (action, nickname, selections, expected = null) =>
-  '(() => { const spendingSnapshot = ' + spendingSnapshot.toString() + '; const spendingResult = ' + spendingResult.toString() + '; const tierResource = ' + tierResource.toString() + '; const inspectTier = ' + inspectTier.toString() + '; const submitTier = ' + submitTier.toString() +
+  '(() => { ' + [...protectionHelpers, spendingSnapshot, spendingResult, tierResource, inspectTier, submitTier]
+    .map(fn => fn.toString()).join('\n') +
   '; return (' + tierBridge.toString() + ')(' + [action, nickname, selections, expected].map(v => JSON.stringify(v)).join(',') + '); })()';

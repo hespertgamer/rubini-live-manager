@@ -34,6 +34,8 @@ async function confirmLegacy(route, simulation, accountName) {
   actions.append(cancel, confirm);
   const continuing = data.previousSpend != null;
   const methods = continuing ? { nodes: 'Continuar por nós' } : { nodes: 'Redistribuir por nós', reset: 'Reset completo' };
+  if (data.montage != null) title.textContent += ' · Montagem ' + (data.montage + 1);
+  if (data.switchBoard) methods.switchBoard = 'Usar montagem ' + (data.switchBoard.number + 1);
   if (continuing) balance.textContent += ' · Já pago nesta distribuição · ' + legacyGold(data.previousSpend);
   let method;
   for (const [key, name] of Object.entries(methods)) {
@@ -44,7 +46,8 @@ async function confirmLegacy(route, simulation, accountName) {
     input.name = 'legacy-method';
     input.disabled = option.cost > data.balance || (key === 'reset' && !option.removed);
     const content = el('div');
-    const detail = option.removed + (option.removed === 1 ? ' nó removido' : ' nós removidos') +
+    const detail = key === 'switchBoard' ? 'Tabuleiro salvo com as mesmas casas da simulação' :
+      option.removed + (option.removed === 1 ? ' nó removido' : ' nós removidos') +
       ' · ' + option.added + (option.added === 1 ? ' nó aceso' : ' nós acesos');
     content.append(el('strong', name), el('p', detail));
     if (input.disabled) content.append(el('p', option.cost > data.balance ? 'Saldo insuficiente' : 'Nenhum nó para resetar'));
@@ -52,7 +55,7 @@ async function confirmLegacy(route, simulation, accountName) {
     label.append(input, content, cost);
     options.append(label);
     input.onchange = () => { method = key; };
-    if (!input.disabled && (!method || option.cost < data[method].cost)) {
+    if (!input.disabled && (!method || option.cost < data[method].cost || key === 'switchBoard')) {
       method = key;
       input.checked = true;
     }

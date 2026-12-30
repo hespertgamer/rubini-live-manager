@@ -1,3 +1,25 @@
+// The game redraws an unavailable slot for the same hero and grade.
+function lootMatch(motor, N, config, heroes, grade, region, itemId, forced) {
+  const slots = N.equipamento.espacos;
+  const catalog = config?.itens?.itens || [];
+  const eligible = catalog.filter(item => item.grade === grade);
+  const all = slots.map((_, index) => index);
+  function chance(hero, fixedSlot) {
+    const valid = new Set(eligible.filter(item => !Array.isArray(item.vocacoes) ||
+      item.vocacoes.includes(hero)).map(item => item.espaco));
+    const available = all.filter(index => valid.has(slots[index].nome));
+    // With no compatible slot the motor falls back to its catalog selection.
+    const choices = available.length ? available : all;
+    const selected = fixedSlot != null && choices.includes(fixedSlot) ? [fixedSlot] : choices;
+    const hits = selected.filter(espaco => motor.escolheItemDoCatalogo(N, config, {
+      espaco, dono: hero, raridade: grade, regiao: region
+    })?.id === itemId);
+    return hits.length / selected.length;
+  }
+  const normal = heroes.reduce((sum, hero) => sum + chance(hero), 0) / heroes.length;
+  return [normal, forced ? chance(forced.hero, forced.slot) : 0];
+}
+
 // Probability of a normal random item roll inside a bag. Special guarantees,
 // forced weapons, purchased bags and other reward sources have different rules.
 export function calculateLootOdds(motor, numbers, config, heroes, luck, itemId, maximum) {
@@ -13,14 +35,8 @@ export function calculateLootOdds(motor, numbers, config, heroes, luck, itemId, 
     let probability = 0;
     for (const [grade, weight] of weights) {
       if (!(weight > 0)) continue;
-      let matches = 0;
-      for (const hero of heroes) for (let slot = 0; slot < slots.length; slot++) {
-        const item = motor.escolheItemDoCatalogo(numbers, config, {
-          espaco: slot, dono: hero, raridade: grade.nome, regiao: region
-        });
-        if (item?.id === itemId) matches++;
-      }
-      probability += (weight / total) * matches / (heroes.length * slots.length);
+      const [chance] = lootMatch(motor, numbers, config, heroes, grade.nome, region, itemId);
+      probability += (weight / total) * chance;
     }
     rows.push({ region, first: (region - 1) * per + 1, last: region * per,
       unlocked: (region - 1) * per + 1 <= maximum, probability });
@@ -35,6 +51,8 @@ export function calculateLootSources(motor, N, config, heroes, luck, itemId, max
   const catalog = config.itens.itens, per = N.fases.por_regiao;
   const item = catalog.find(i => i.id === itemId);
   if (!item || !heroes.length || !slots.length || !Number.isSafeInteger(per)) return [];
+  const unique = N.unicos?.itens?.find(i => i.item === itemId);
+  if (state.uniqueOnly && !unique) return [];
   const rank = name => grades.findIndex(g => g.nome === name);
   const sources = [];
   const forced = state.forced;
@@ -87,7 +105,6 @@ export function calculateLootSources(motor, N, config, heroes, luck, itemId, max
   const free = sanguineOptions.filter(i => i.free);
   const hiddenPool = free.length ? free : sanguineOptions;
   const hiddenShare = hiddenPool.length ? hiddenPool.filter(i => i.id === itemId).length / hiddenPool.length : 0;
-  const unique = N.unicos?.itens?.find(i => i.item === itemId);
   const special = [];
   if (item.grade === 'sanguine') special.push({ id: 'sanguine', name: 'Sanguine', rows: [],
     note: 'Sorteio oculto ao concluir uma fase não fácil. Considera classes usadas e espaços sem Sanguine.' });
@@ -103,24 +120,23 @@ export function calculateLootSources(motor, N, config, heroes, luck, itemId, max
     return base + (1 - base) * (misses - start) / (limit - 1 - start);
   };
   for (let region = 1; region <= N.hunts.length; region++) {
-    // The motor chooses a uniform hero and slot, then a deterministic catalog
-    // entry for that hero, slot, grade and region.
-    const match = new Map();
-    for (const grade of grades) {
-      let hits = 0;
-      for (const hero of heroes) for (let slot = 0; slot < slots.length; slot++) {
-        const selected = motor.escolheItemDoCatalogo(N, config, {
-          espaco: slot, dono: hero, raridade: grade.nome, regiao: region
-        });
-        if (selected?.id === itemId) hits++;
-      }
-      const fixed = forced && motor.escolheItemDoCatalogo(N, config, {
-        espaco: forced.slot, dono: forced.hero, raridade: grade.nome, regiao: region
-      });
-      match.set(grade.nome, [hits / (heroes.length * slots.length), fixed?.id === itemId ? 1 : 0]);
-    }
     const row = (probability, extra = {}) => ({ region, first: (region - 1) * per + 1,
       last: region * per, unlocked: (region - 1) * per + 1 <= maximum, probability, ...extra });
+    for (const source of special) {
+      let probability = 0;
+      if (source.id === 'sanguine' && region >= N.sanguine.regiao_minima)
+        probability = hiddenShare * chancePity(N.sanguine.chance_base, N.sanguine.sobe_depois_de,
+          N.sanguine.garantido_em, state.sanguineMisses || 0);
+      if (source.id === 'unique' && region === unique.regiao_do_boss && !state.uniqueDropped)
+        probability = chancePity(N.unicos.chance, N.unicos.sobe_depois_de,
+          N.unicos.garantido_em, state.uniqueMisses || 0);
+      source.rows.push(row(probability, { phase: source.id === 'unique' ? region * per : null }));
+    }
+    if (state.uniqueOnly) continue;
+    const match = new Map();
+    for (const grade of grades) {
+      match.set(grade.nome, lootMatch(motor, N, config, heroes, grade.nome, region, itemId, forced));
+    }
     for (const source of sources) {
       const weights = motor.chancesDeGrade(N, source.column, luck, null, region);
       const total = weights.reduce((n, [, w]) => n + Math.max(0, w || 0), 0);
@@ -164,17 +180,8 @@ export function calculateLootSources(motor, N, config, heroes, luck, itemId, max
         (sum, [count, weight]) => sum + weight * container(count), 0);
       source.rows.push(row(probability, { perRoll: roll, phase: source.lastStage ? region * per : null }));
     }
-    for (const source of special) {
-      let probability = 0;
-      if (source.id === 'sanguine' && region >= N.sanguine.regiao_minima)
-        probability = hiddenShare * chancePity(N.sanguine.chance_base, N.sanguine.sobe_depois_de,
-          N.sanguine.garantido_em, state.sanguineMisses || 0);
-      if (source.id === 'unique' && region === unique.regiao_do_boss && !state.uniqueDropped)
-        probability = chancePity(N.unicos.chance, N.unicos.sobe_depois_de,
-          N.unicos.garantido_em, state.uniqueMisses || 0);
-      source.rows.push(row(probability, { phase: source.id === 'unique' ? region * per : null }));
-    }
   }
+  if (state.uniqueOnly) return special.filter(source => source.id === 'unique');
   return [...sources.map(({ id, name, note, rows }) => ({ id, name, note, rows })), ...special,
     ...(transform ? [{ id: 'transform', name: 'Transformação Grand Sanguine', rows: [],
       note: 'Transforme ' + transform.nome + ' no tier ' + N.tiers.grand_sanguine.tier_pedido +
@@ -182,6 +189,7 @@ export function calculateLootSources(motor, N, config, heroes, luck, itemId, max
 }
 
 export function itemGrade(item) {
+  if (item?.unico === true) return 'unica';
   const value = item?.raridade ?? item?.grade;
   const grade = value?.nome ?? value;
   return typeof grade === 'string' ? grade.trim().toLowerCase() : '';
@@ -203,11 +211,14 @@ export function gradeCatalog(game) {
   const ranks = Array.isArray(rarities) ? rarities : rarities?.linhas;
   const grades = Array.isArray(catalog) ? catalog : [];
   const order = ranks?.length ? ranks.map(row => row.nome) : grades.length ? grades.map(row => row.id) : defaults.map(row => row.id);
-  return order.map(id => {
+  const result = order.map(id => {
     const entry = grades.find(row => row.id === id);
     const fallback = defaults.find(row => row.id === id);
     return { id, name: entry?.nome_en || fallback?.name || id, color: entry?.cor || fallback?.color };
   });
+  if (!order.includes('unica') && (game?.N?.unicos?.itens?.length || game?.config?.itens?.itens?.some(i => i.unico)))
+    result.push({ id: 'unica', name: 'Única', color: '#35F0D0' });
+  return result;
 }
 
 export function lootBridge(nickname, request, calculate, gradeOf = itemGrade, catalogOf = gradeCatalog,
@@ -224,6 +235,8 @@ export function lootBridge(nickname, request, calculate, gradeOf = itemGrade, ca
   const win = frame?.contentWindow, game = win?.RI?.jogo, motor = win?.MotorRubiniIdle;
   const items = game?.config?.itens?.itens, heroes = game?.v?.em_campo;
   if (!Array.isArray(items)) return { ok: false, reason: 'Catálogo indisponível.' };
+  const uniqueIds = new Set((game.N?.unicos?.itens || []).map(entry => entry.item));
+  const displayGrade = item => uniqueIds.has(item.id) ? 'unica' : gradeOf(item);
   if (request?.grades === true) return { ok: true, grades: catalogOf(game) };
   if (request?.catalog === true) {
     const labels = { arma: 'Arma', amuleto: 'Amuleto', anel: 'Anel', capacete: 'Capacete',
@@ -234,7 +247,9 @@ export function lootBridge(nickname, request, calculate, gradeOf = itemGrade, ca
     if (!request.grade && !request.slot) return { ok: true, grades, slots };
     if (!grades.some(g => g.id === request.grade) || !slots.some(s => s.id === request.slot))
       return { ok: false, reason: 'Grau ou equipamento inválido.' };
-    const matches = items.filter(item => gradeOf(item) === request.grade && item.espaco === request.slot);
+    // A boss unique may share its model with a regular drop.
+    const matches = items.filter(item => item.espaco === request.slot &&
+      (gradeOf(item) === request.grade || displayGrade(item) === request.grade));
     // The game supplies the artwork path for each catalog entry.
     return (async () => {
       const art = win.RI_ARTE?.equipamentos?.icones || {};
@@ -303,19 +318,20 @@ export function lootBridge(nickname, request, calculate, gradeOf = itemGrade, ca
       if (unarmed.length) forced = { hero: unarmed[0], slot: weapon };
     }
     const uniqueMisses = raw.unicos?.sem_cair?.[item.id] || 0;
-    const context = { used, hidden, forced, sanguineMisses: raw.sanguine?.sem_cair || 0,
+    const context = { used, hidden, forced, uniqueOnly: request.uniqueOnly === true && uniqueIds.has(item.id),
+      sanguineMisses: raw.sanguine?.sem_cair || 0,
       uniqueMisses, uniqueDropped: !!raw.unicos?.caidos?.[item.id] };
     const luck = game.v.chances?.sorte ?? 0, maximum = raw.fase?.maxima ?? 0;
     const sources = calculateSources(motor, N, game.config, heroes, luck, item.id, maximum, context);
     const compatible = Array.isArray(item.vocacoes) ? Array.from(item.vocacoes) : [];
     let alternative = null;
-    if (compatible.length && !compatible.some(h => heroes.includes(h))) {
+    if (!context.uniqueOnly && compatible.length && !compatible.some(h => heroes.includes(h))) {
       const hero = compatible.find(h => used.includes(h)) || compatible[0];
       const party = Array.from(heroes); party[party.length - 1] = hero;
       alternative = { heroes: party, sources: calculateSources(motor, N, game.config, party, luck,
         item.id, maximum, { ...context, forced: null }) };
     }
-    return { ok: true, item: { id: item.id, name: item.nome }, compatible, sources, alternative,
+    return { ok: true, item: { id: item.id, name: item.nome, uniqueOnly: context.uniqueOnly }, compatible, sources, alternative,
       heroes: Array.from(heroes), luck: game.v.chances?.sorte ?? 0,
       rows: sources.find(s => s.id === 'bag')?.rows.map(r => ({ ...r, probability: r.perRoll })) || [] };
   }
@@ -324,9 +340,11 @@ export function lootBridge(nickname, request, calculate, gradeOf = itemGrade, ca
   const grades = catalogOf(game);
   return { ok: true, items: items.filter(i => String(i.nome || '').toLowerCase().includes(query) ||
     String(i.id || '').toLowerCase().includes(query)).slice(0, 40)
-    .map(i => ({ id: i.id, name: i.nome, grade: grades.find(row => row.id === gradeOf(i))?.name || gradeOf(i), slot: i.espaco })) };
+    .map(i => ({ id: i.id, name: i.nome, grade: grades.find(row => row.id === displayGrade(i))?.name || displayGrade(i),
+      uniqueOnly: uniqueIds.has(i.id), slot: i.espaco })) };
 }
 
-export const lootExpression = (nickname, request) => '(' + lootBridge.toString() + ')(' +
+export const lootExpression = (nickname, request) => '(() => { const lootMatch = ' + lootMatch.toString() +
+  '; return (' + lootBridge.toString() + ')(' +
   JSON.stringify(nickname) + ',' + JSON.stringify(request) + ',(' + calculateLootOdds.toString() + '),(' +
-  itemGrade.toString() + '),(' + gradeCatalog.toString() + '),(' + calculateLootSources.toString() + '))';
+  itemGrade.toString() + '),(' + gradeCatalog.toString() + '),(' + calculateLootSources.toString() + ')); })()';

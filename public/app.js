@@ -277,7 +277,7 @@ function openInventoryRules(account, mode) {
       const enabled = rule.deny.length;
       if (enabled) draft[active] = rule;
       else delete draft[active];
-      help.textContent = 'A limpeza automática preserva itens com tier, travados ou na lista de proteção. De épico para cima, guarda todos os itens com 3 slots e a cópia mais forte de cada modelo com 2 slots.';
+      help.textContent = 'A limpeza e a forja preservam itens travados, protegidos ou acima do limite de poder. De épico para cima, guardam todos os itens com 3 slots e a cópia mais forte de cada modelo com 2 slots. O Auto tier respeita as listas de venda e desmanche.';
       for (const [index, key] of Object.keys(modes).entries()) {
         const count = draft[key]?.deny.length || 0;
         const tab = actions.children[index];
@@ -1172,7 +1172,9 @@ function lootPanel(account) {
     view.items = []; view.result = null; view.message = 'Calculando chances…'; draw(); drawBrowser();
     const sequence = ++selection;
     try {
-      const result = await api('accounts/' + account.id + '/loot', { itemId: item.id });
+      const result = await api('accounts/' + account.id + '/loot', {
+        itemId: item.id, uniqueOnly: item.uniqueOnly || item.grade === 'unica'
+      });
       if (sequence !== selection) return;
       view.result = result; view.message = '';
     } catch (error) { if (sequence !== selection) return; view.message = error.message; }
@@ -1255,13 +1257,16 @@ function lootPanel(account) {
       recalculate.onclick = async () => {
         view.message = 'Calculando chances…'; draw();
         try {
-          const response = await api('accounts/' + account.id + '/loot', { itemId: r.item.id });
+          const response = await api('accounts/' + account.id + '/loot', {
+            itemId: r.item.id, uniqueOnly: r.item.uniqueOnly
+          });
           view.result = response; view.message = '';
         } catch (error) { view.message = error.message; }
         draw();
       };
       output.append(recalculate);
-      output.append(el('p', 'As chances base consideram o sorteio e a grade mínima do baú. Garantias de melhoria podem substituir itens. Eventos dependem de aparecer e ser coletados.', 'section-help'));
+      if (!r.item.uniqueOnly)
+        output.append(el('p', 'As chances base consideram o sorteio e a grade mínima do baú. Garantias de melhoria podem substituir itens. Eventos dependem de aparecer e ser coletados.', 'section-help'));
       return;
     }
     for (const item of view.items) {

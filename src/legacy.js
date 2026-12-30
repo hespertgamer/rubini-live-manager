@@ -85,7 +85,14 @@ export function readLegacy(game) {
   const board = game?.v?.legacy;
   if (!board?.casas?.length || !Number.isSafeInteger(board.pontos_ganhos) ||
       !Number.isSafeInteger(board.pontos_livres)) return null;
+  const montages = board.montagens;
+  if (montages != null && (!Array.isArray(montages) ||
+      montages.some(m => !Number.isSafeInteger(m?.n) || !Array.isArray(m.casas)))) return null;
+  const active = montages?.filter(m => m.em_uso);
+  if (active && active.length !== 1) return null;
   return {
+    ...(active && { montage: active[0].n, savedBoards: montages.filter(m => m.pode && !m.em_uso)
+      .map(m => ({ number: m.n, tiles: [...m.casas] })) }),
     points: board.pontos_ganhos, free: board.pontos_livres,
     center: board.centro, cap: board.teto_de_forca,
     limit: game.N?.legacy?.teto_de_pontos ?? board.pontos_ganhos,

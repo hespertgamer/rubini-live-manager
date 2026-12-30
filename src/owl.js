@@ -5,7 +5,8 @@ export function hasSustain(game) {
   const lineup = game.v?.em_campo;
   return lineup?.length === 3 && Object.entries(sustain).every(([hero, target]) =>
     lineup.includes(hero) && Object.entries(target).every(([branch, count]) =>
-      game.e.herois?.[hero]?.nos?.[branch] === count));
+      Number.isSafeInteger(game.e.herois?.[hero]?.nos?.[branch]) &&
+      game.e.herois[hero].nos[branch] >= count));
 }
 
 export function canBuyBlessing(game, id) {

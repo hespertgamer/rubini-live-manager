@@ -112,7 +112,7 @@ if (!app.requestSingleInstanceLock()) {
           if ((body.tierEnabled === true || 'tierSelections' in body) && monitor.bagBusy.has(id))
             throw new Error('Inventário em operação. Aguarde para alterar a seleção de tier.');
           await store.update(id, body);
-          if (changingUpgrade || stoppingFarm || ['owlEnabled', 'cloverEnabled', 'millEnabled', 'raidEnabled', 'furyEnabled', 'furyMode', 'tierEnabled', 'tierSelections', 'resetTierAttempts'].some(key => key in body))
+          if (changingUpgrade || stoppingFarm || ['owlEnabled', 'cloverEnabled', 'millEnabled', 'raidEnabled', 'furyEnabled', 'furyMode', 'tierEnabled', 'tierSelections', 'resetTierAttempts', 'inventoryRules', 'bagPowerLimit'].some(key => key in body))
             await monitor.syncGame(id, body.resetTierAttempts === true);
           await monitor.logAction(id, 'settings', 'ok', { fields: Object.keys(body).filter(k =>
             ['furyEnabled', 'owlEnabled', 'cloverEnabled', 'millEnabled', 'furyMode', 'inventoryMode', 'inventoryRules', 'bagThreshold', 'bagFillPercent', 'bagPowerLimit', 'huntMode', 'upgrade', 'bestiaryEnabled', 'eventsEnabled', 'streamChestEnabled',

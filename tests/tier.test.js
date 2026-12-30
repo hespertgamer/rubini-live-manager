@@ -42,12 +42,17 @@ test('Fury e auto tier compartilham a leitura de 50 ms e aguardam a resposta da 
   assert.equal(f.commands[1].gasta, 21);
   resolve({ ok: true, eventos: [{ tipo: 'tier_falhou', id: 10 }] });
   await new Promise(setImmediate);
+  assert.equal(sync().tierResults.length, 0);
+  assert.equal(f.commands.length, 2);
+  f.game.e.herois.Knight.equip[0].falhas_tier++;
   assert.equal(sync().tierResults[0].outcome, 'tier_falhou');
   assert.equal(f.commands.length, 3);
   tick();
   assert.equal(f.commands.length, 3);
   resolve({ ok: true, eventos: [{ tipo: 'tier_subiu', id: 10 }] });
   await new Promise(setImmediate);
+  f.item.tier = f.game.e.herois.Knight.equip[0].tier = 3;
+  f.item.pode_subir_tier = false;
   tick();
   assert.equal(f.commands.length, 3);
   settings.enabled = false;
@@ -69,6 +74,7 @@ test('repete falhas, espera os dois saldos e para sem cópia ou no tier 10', asy
   f.game.cmd = command => {
     balance.moedas -= 20;
     balance.po -= 5;
+    f.game.e.herois.Knight.equip[0].falhas_tier++;
     return roll(command);
   };
   sync();
@@ -132,7 +138,7 @@ function fixture() {
     custo_do_tier: { po: 5, moedas: 20 }, chance_do_tier: 0.5 };
   const commands = [];
   const game = { N: { equipamento: { espacos: [{ nome: 'capacete' }] } },
-    e: { fase: { atual: 10, maxima: 10 }, herois: { Knight: { equip: [{ id: 10 }] } } },
+    e: { fase: { atual: 10, maxima: 10 }, herois: { Knight: { equip: [{ id: 10, tier: 2, falhas_tier: 0 }] } } },
     v: { fase: { atual: 10 }, em_campo: Object.keys(sustain), herois: { Knight: { equip: [{ item }] } }, bolsa: [{ id: 20 }, { id: 21 }],
       bags: { fila: [] } },
     cmd(command) { commands.push(command); return { ok: true, eventos: [{ tipo: 'tier_falhou', id: 10 }] }; } };
@@ -219,6 +225,44 @@ test('forja usa apenas espaço selecionado e cópia não marcada', async () => {
   assert.equal(f.commands.length, 1);
   assert.equal(f.commands[0].tipo, 'subir_tier');
   assert.equal(f.commands[0].gasta, 21);
+});
+
+test('a forja revalida as duas listas e o poder da cópia antes de gastar', async () => {
+  const f = fixture();
+  const selections = [{ hero: 'Knight', slot: 0 }];
+  f.game.config = { itens: { itens: [{ id: 'helmet', nome: 'Elmo', grade: 'dourado' }] } };
+  f.game.v.bolsa[1] = { id: 21, base: 'helmet', raridade: 'epico', tier: 0, forca: 120 };
+  f.game.e.bolsa = structuredClone(f.game.v.bolsa);
+  const inspect = () => vm.runInNewContext(tierExpression('inspect', 'Conta', selections), f.context);
+  const candidate = (await inspect()).candidates[0];
+  const watcher = f.context.window.__rubiniGame = {};
+  watcher.inventoryRules = { sell: { deny: [{ id: 'helmet', name: 'Elmo' }] } };
+  assert.equal((await vm.runInNewContext(tierExpression('attempt', 'Conta', selections, candidate), f.context)).submitted, false);
+  watcher.inventoryRules = { dismantle: { deny: [{ grade: 'epico' }] } };
+  assert.equal((await inspect()).candidates.length, 0);
+  watcher.inventoryRules.dismantle.deny = [{ grade: 'dourado' }];
+  assert.equal((await inspect()).candidates.length, 1);
+  watcher.bagPowerLimit = 120;
+  f.game.e.bolsa[1].forca = 121;
+  assert.equal((await inspect()).candidates.length, 0);
+  assert.equal(f.commands.length, 0);
+});
+
+test('a forja automática pula o material protegido e usa a próxima cópia liberada', () => {
+  const f = fixture();
+  f.context.setInterval = () => 1;
+  f.game.config = { itens: { itens: [{ id: 'helmet', nome: 'Elmo' }, { id: 'other', nome: 'Outro' }] } };
+  f.game.v.bolsa = [{ id: 21, base: 'helmet' }, { id: 22, base: 'other' }];
+  f.game.e.bolsa = structuredClone(f.game.v.bolsa);
+  f.context.document.querySelectorAll()[0].contentWindow.MotorRubiniIdle.gastosDoTier =
+    () => [{ id: 21, marcado: false }, { id: 22, marcado: false }];
+  const sync = () => vm.runInNewContext(gameWatcherExpression({ nickname: 'conta',
+    selections: [{ hero: 'Knight', slot: 0 }], inventoryRules: { sell: { deny: [{ id: 'helmet' }] } }
+  }), f.context);
+  sync();
+  f.clear();
+  sync();
+  assert.deepEqual(f.commands.map(c => c.gasta), [22]);
 });
 
 test('a lista de proteção vale mesmo para uma cópia de peça equipada no Auto tier', async () => {
@@ -411,11 +455,15 @@ test('protege 3 slots e só libera a cópia de 2 slots quando há outra superior
     copy(index + 3, 40, 3, grade));
   load([first, other, ...slots]);
   assert.equal((await run('inspect')).eligible, 0);
+  motor.gastosDoTier = () => game.v.bolsa.map(item => ({ id: item.id, marcado: false }));
+  const forge = () => vm.runInNewContext(tierExpression('inspect', 'Conta', [{ hero: 'Knight', slot: 0 }]), context);
+  assert.equal((await forge()).candidates.length, 0);
   assert.equal((await run('sell')).skipped, true);
   load([first, other, ...slots, copy(7, 10)]);
   assert.equal((await run('dismantle')).skipped, true);
   const better = copy(8, 11);
   load([first, other, ...slots, better, copy(9, 3, 3, 'raro'), copy(10, 30, 1)]);
+  assert.deepEqual(Array.from((await forge()).candidates, item => item.gasta), [1, 9, 10]);
   for (const action of ['sell', 'dismantle']) assert.equal((await run(action)).ok, true);
   assert.deepEqual(batches, [[9, 10, 1], [9, 10, 1]]);
   load([better, copy(11, 12, 2, 'dourado'), copy(12, 20, 2, 'sanguine')]);

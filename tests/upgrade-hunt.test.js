@@ -981,7 +981,7 @@ test('com Hunt desligada, compra somente após clear manual na fase máxima com 
     lista: ['xp', 'sorte', 'po'].map(id => ({ id, pode: true, resta_s: 10800, preco: 200 })) };
   f.game.cmd = step => {
     f.commands.push(step);
-    e.bencaos[step.id] += 3600;
+    v.bencaos.lista.find(item => item.id === step.id).resta_s = e.bencaos[step.id] += 3600;
     return { ok: true };
   };
   combat();

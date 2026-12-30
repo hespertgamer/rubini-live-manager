@@ -2,7 +2,8 @@ export function huntSkillKey(game, state, build) {
   const lineup = game.v.em_campo;
   // Farm damage depends on the party and equipment, while defense uses the phase duration.
   return JSON.stringify([build, build === 'hunt-defense' ? state.fase.atual : null,
-    lineup, lineup.map(hero => game.v.herois[hero].pontos),
+    lineup, game.v.frenesi?.ligado, game.v.frenesi?.multiplicador, game.v.frenesi?.do_presente,
+    lineup.map(hero => game.v.herois[hero].pontos),
     partySignature(state, lineup, false)]);
 }
 
@@ -40,7 +41,8 @@ export function updateHuntSkills(watcher, cycle, frame, build, destination) {
   const run = async () => {
     const plan = await prepare(game, build, key);
     if (!plan || !active() || huntSkillKey(game, game.e, build) !== key) return;
-    const heroes = plan.heroes.map(item => ({ ...item, current: { ...game.e.herois[item.hero].nos } }));
+    const heroes = plan.heroes.map(item => ({ ...item,
+      current: readSkillCounts(game.e.herois[item.hero].nos, game.N.arvore.nos[item.hero]) }));
     const changed = heroes.some(item => Object.keys(item.target).some(name => item.current[name] !== item.target[name]));
     if (changed) {
       const shared = window.__rubiniGame;
@@ -49,7 +51,7 @@ export function updateHuntSkills(watcher, cycle, frame, build, destination) {
       try {
         const result = await applySkillPlan(game, { action: 'apply', plan: {
           ...plan, heroes, phase: game.e.fase.atual,
-          signature: partySignature(JSON.parse(JSON.stringify(game.e)), plan.lineup)
+          signature: partySignature(game.e, plan.lineup)
         } }, active);
         if (!result.ok && active()) throw new Error(result.reason);
       } finally {
@@ -66,6 +68,8 @@ export function updateHuntSkills(watcher, cycle, frame, build, destination) {
     if (!cycle.skillReady || build !== 'hunt-damage' || cycle.settings.farmMode) return;
     // Prepare the defense tree with the destination gear on a detached state.
     const state = JSON.parse(JSON.stringify(game.e));
+    for (const hero of game.v.em_campo)
+      state.herois[hero].nos = readSkillCounts(game.e.herois[hero].nos, game.N.arvore.nos[hero]);
     const equip = state.herois[cycle.hero].equip;
     if (equip[cycle.slot]?.id !== cycle.pair.targetId) {
       const index = state.bolsa.findIndex(item => item.id === cycle.pair.targetId);

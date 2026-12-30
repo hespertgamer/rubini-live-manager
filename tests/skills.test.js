@@ -3,6 +3,40 @@ import assert from 'node:assert/strict';
 import vm from 'node:vm';
 import { skillsExpression } from '../src/skills.js';
 
+test('Sustain lê nós não enumeráveis e distribui pontos acima de 14 sem perder pontos', async () => {
+  const f = fixture();
+  const branches = {
+    Knight: ['muralha', 'lamina', 'furia'],
+    Druid: ['cura', 'terra', 'companheiro'],
+    Sorcerer: ['fogo', 'energia', 'gelo']
+  };
+  f.game.e.elenco = f.game.v.em_campo = Object.keys(branches);
+  for (const [hero, names] of Object.entries(branches)) {
+    f.game.N.arvore.nos[hero] = Object.fromEntries(names.map(name => [name, Array(8).fill({})]));
+    const nodes = {};
+    for (const name of names) Object.defineProperty(nodes, name, { value: 0, writable: true });
+    f.game.e.herois[hero] = { nos: nodes };
+    f.game.v.herois[hero] = { pontos: hero === 'Sorcerer' ? 15 : 14 };
+  }
+  const response = await f.run({ action: 'simulate', build: 'sustain' });
+  assert.equal(response.ok, true);
+  assert.equal(Object.values(response.result.heroes[2].target).reduce((a, b) => a + b, 0), 15);
+  assert.equal((await f.run({ action: 'quote', plan: response.result })).ok, true);
+  assert.deepEqual(f.commands, []);
+  f.game.cmd = command => {
+    f.commands.push(command);
+    const nodes = f.game.e.herois[command.vocacao].nos;
+    if (command.tipo === 'refazer_arvore') {
+      for (const name of Object.getOwnPropertyNames(nodes)) nodes[name] = 0;
+    } else nodes[command.ramo]++;
+    return { ok: true };
+  };
+  assert.equal((await f.run({ action: 'apply', plan: response.result })).ok, true);
+  for (const { hero, target } of response.result.heroes) {
+    for (const [name, count] of Object.entries(target)) assert.equal(f.game.e.herois[hero].nos[name], count);
+  }
+});
+
 function fixture() {
   const branches = { solo: [{ nome: 'Individual' }], grupo: [{ nome: 'Grupo' }], hunt: [{ nome: 'Viagem' }] };
   const nos = { solo: 1, grupo: 0, hunt: 0 };
@@ -31,7 +65,10 @@ function fixture() {
   };
   const motor = {
     statsDaFase: () => ({ vida_do_monstro: 100000 }), bossDaFase: () => [10, 2],
-    ritmoDaFase: () => ({ segundos_por_fase: 20, ondas: 10, fases: 1 }),
+    ritmoDaFase: (_numbers, time) => ({
+      segundos_por_fase: 20 * 100000 / (time.dano * (1 + (time.area || 0)) * time.andar),
+      ondas: 10, fases: 1
+    }),
     visao(_numbers, _config, state) {
       return { herois: Object.fromEntries(state.elenco.map(name => [name, { stats: state.herois[name].nos }])) };
     },
@@ -74,10 +111,10 @@ test('hunt por dano considera bônus de área ao comparar distribuições', asyn
 
 test('compara a party inteira e prioriza 50 mil de bônus coletivo sobre 49 mil individuais', async () => {
   const f = fixture();
-  for (const build of ['boss-damage', 'boss-defense', 'hunt-defense', 'hunt-damage']) {
+  for (const build of ['boss-damage', 'boss-defense', 'hunt-defense']) {
     const result = await f.simulate(build);
     assert.equal(result.tested, 9);
-    for (const item of result.heroes) assert.equal(item.target[build === 'hunt-damage' ? 'hunt' : 'grupo'], 1);
+    for (const item of result.heroes) assert.equal(item.target.grupo, 1, build);
     assert.equal(result.before.dps, 198000);
     assert.deepEqual(Array.from(result.lineup), ['Knight', 'Paladin']);
   }

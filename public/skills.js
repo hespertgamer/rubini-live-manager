@@ -94,7 +94,7 @@ function skillsPanel(account) {
     view.build = build.value;
     output.replaceChildren();
     status.textContent = !lineup.length ? 'Conecte a conta para carregar a party.' :
-      view.build === 'sustain' ? 'Distribuição fixa de defesa e cura para Knight, Druid e Sorcerer com 14 pontos cada.' :
+      view.build === 'sustain' ? 'Distribuição de defesa e cura para Knight, Druid e Sorcerer com pelo menos 14 pontos cada.' :
       view.build === 'hunt-damage' ? 'A simulação minimiza o tempo de clear do episódio 13, fase 1, com o Berserker atual.' :
       view.build.endsWith('defense') ? 'A resistência considera a vida, a redução de dano e a cura da party durante o combate.' :
       'A simulação busca o maior DPS da party contra o boss.';

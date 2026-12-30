@@ -1,4 +1,5 @@
 import { gradeCatalog, itemGrade } from './loot.js';
+import { inventoryProtection } from './inventory-protection.js';
 import { itemName } from './upgrade-hunt.js';
 
 export const DEFAULT_BAG_THRESHOLD = 20;
@@ -57,63 +58,16 @@ export async function bagOperation(operation, rules = null, gradeOf = itemGrade,
     if (!Array.isArray(game.e.bolsa)) return [];
     const raw = new Map(game.e.bolsa.map(item => [item?.id, item]));
     const auxiliary = globalThis.window?.__rubiniUpgrade?.upgradeCycle?.aux;
-    const removable = item => item?.tier === 0 && !item.travado && !item.unico &&
-      (powerLimit == null || (Number.isFinite(item.forca) && item.forca <= powerLimit)) &&
-      item.id !== auxiliary?.originalId && item.id !== auxiliary?.id;
-    const ranks = new Map();
-    catalogOf(game).forEach(({ id, name }, index) => {
-      ranks.set(id, index);
-      ranks.set(name.toLowerCase(), index);
-    });
-    const epic = ranks.get('epico') ?? ranks.get('epic');
-    const strongest = new Map();
+    const protectedItem = inventoryProtection(game, rules?.deny || [], powerLimit, items, raw, gradeOf, catalogOf);
     const candidates = [];
     const twoSlots = [];
-    for (const item of refreshed?.bolsa ?? game.v.bolsa) {
-      const copy = raw.get(item?.id);
-      if (!copy || item.tier !== 0 || copy.tier !== 0 || item.slots !== copy.slots) continue;
-      const grade = ranks.get(gradeOf(item));
-      const rawGrade = ranks.get(gradeOf(copy));
-      if (grade !== rawGrade) continue;
-      const canRemove = removable(item) && removable(copy);
-      if (item.slots >= 2 && (grade === undefined || epic === undefined || grade >= epic)) {
-        if (item.slots !== 2 || grade === undefined || epic === undefined) continue;
-        const model = item.base ?? item.nome;
-        if (!model || model !== (copy.base ?? copy.nome) ||
-            !Number.isFinite(item.forca) || item.forca !== copy.forca) continue;
-        strongest.set(model, Math.max(strongest.get(model) ?? -Infinity, item.forca));
-        if (canRemove) twoSlots.push({ item, model });
-      } else if (canRemove) candidates.push(item);
+    for (const item of items) {
+      if (item?.tier !== 0 || raw.get(item.id)?.tier !== 0 || protectedItem(item) ||
+          item.id === auxiliary?.originalId || item.id === auxiliary?.id) continue;
+      if (item.slots === 2) twoSlots.push(item);
+      else candidates.push(item);
     }
-    // A weaker copy is eligible only if a strictly stronger two-slot copy stays in the bag.
-    for (const { item, model } of twoSlots) {
-      if (item.forca < strongest.get(model)) candidates.push(item);
-    }
-    if (!rules?.deny?.length) return candidates;
-
-    const catalog = game.config?.itens?.itens;
-    if (!catalog?.length) throw new Error('Catálogo ou equipamentos indisponíveis.');
-    const byName = new Map(), byId = new Map();
-    for (const item of catalog) {
-      byId.set(item.id, item);
-      byName.set(item.nome, byName.has(item.nome) ? null : item);
-    }
-    // The bag id identifies a single copy. Use the catalog for rules shared by copies.
-    const model = item => {
-      const type = byId.get(item.base ?? item.item_id ?? item.itemId ?? item.id);
-      if (type && (!item.nome || item.nome === type.nome)) return type;
-      return byName.get(item.nome);
-    };
-    const denied = new Set(rules.deny.map(entry => entry.id));
-    // Older accounts may have several protected grades. The lowest one covers the rest.
-    const minimum = Math.min(...rules.deny.filter(entry => entry.grade).map(entry => ranks.get(entry.grade) ?? -1));
-    return candidates.filter(item => {
-      const type = model(item);
-      if (!type || denied.has(type.id)) return false;
-      const rank = ranks.get(gradeOf(item) || gradeOf(type));
-      if (minimum !== Infinity && (rank === undefined || rank >= minimum)) return false;
-      return true;
-    });
+    return [...candidates, ...twoSlots];
   }
   // The game uses the same Yes button for selling and dismantling.
   // Identify the dialog by its title, including when no item needs a warning.
@@ -328,10 +282,11 @@ export async function bagOperation(operation, rules = null, gradeOf = itemGrade,
 }
 
 export const bagExpression = (operation, _tierSelections = [], rules = null, upgrade = null, powerLimit = null) => {
-  const call = '(' + bagOperation.toString() + ')(' +
+  const call = '(() => { const inventoryProtection = ' + inventoryProtection.toString() +
+    '; return (' + bagOperation.toString() + ')(' +
     [operation, rules].map(value => JSON.stringify(value)).join(',') + ',(' +
     itemGrade.toString() + '),(' + gradeCatalog.toString() + '),' + JSON.stringify(upgrade) +
-    ',(' + itemName.toString() + '),' + JSON.stringify(powerLimit) + ')';
+    ',(' + itemName.toString() + '),' + JSON.stringify(powerLimit) + '); })()';
   if (operation === 'inspect') return call;
   return `(async () => {
     const watcher = globalThis.__rubiniGame || globalThis.window?.__rubiniGame;
