@@ -63,11 +63,14 @@ export async function simulateSkills(game, motor, { build, automatic = false, va
     trees[hero] = { hero, points, current, rows, choices: fixed ? [sustain[hero]] : allocations(branches, points) };
   }
   const phase = state.fase.atual;
-  const frenzy = state.frenesi / N.frenesi.maximo;
+  const huntReference = 12 * N.fases.por_regiao + 1;
+  // Conditional bonuses only contribute while Berserker is active in the game.
+  const frenzy = v.frenesi?.ligado ? (v.frenesi.fracao ?? 1) : 0;
   const boss = build.startsWith('boss-');
   const multiplier = boss ? N.frenesi.no_boss_cheia ?? N.frenesi.multiplicador_cheia : N.frenesi.multiplicador_cheia;
   const speed = 1 + frenzy * (multiplier - 1);
   const bonus = v.ritmo.bonus_de_moedas - v.time.moedas;
+  const xpBonus = Number.isFinite(v.ritmo.bonus_de_xp) ? v.ritmo.bonus_de_xp - (v.time.xp ?? 0) : 0;
   const original = motor.timeDe(N, state);
   const dps = time => time.dano * (1 + time.dano_com_frenesi * frenzy) *
     Math.min(N.arvore.teto_de_velocidade, Math.max(speed, time.velocidade * speed));
@@ -85,20 +88,25 @@ export async function simulateSkills(game, motor, { build, automatic = false, va
     const healing = time.cura * (duration - walkTime) +
       N.heroi.cura_fora_da_luta_por_s * time.cura_fora * time.vida * walkTime;
     return {
+      ...(build === 'hunt-damage' && { clearSeconds: clearTime(time) }),
       dps: dps(time), area: Number.isFinite(time.area) ? time.area : 0,
       resistance: (time.vida + healing) / time.passa,
       life: time.vida, reduction: 1 - time.passa, healing: time.cura,
       walk: Math.min(time.andar, N.arvore.teto_de_andar ?? Infinity), coins: 1 + bonus + time.moedas,
+      xp: 1 + xpBonus + (time.xp ?? 0),
       partyCoins: time.moedas, legacyCoins: v.legacy?.soma?.moedas ?? 0
     };
   };
   const before = assess(original);
+  function clearTime(time) {
+    const { dura_s: duration, espera_total_s: cycle } = v.golpe || {};
+    const fury = duration > 0 && cycle >= duration ? duration / cycle : 0;
+    return motor.ritmoDaFase(N, time, huntReference, frenzy, fury).segundos_por_fase;
+  }
   const score = stats => {
     if (build.endsWith('defense')) return stats.resistance;
     if (boss) return stats.dps;
-    // Area is an additional damage bonus against waves. Bosses use single-target DPS.
-    return (stats.dps * (1 + stats.area) / (before.dps * (1 + before.area))) *
-      (stats.walk / before.walk) * (stats.coins / before.coins);
+    return -stats.clearSeconds;
   };
   const include = (hero, target) => {
     const { points, rows, current } = trees[hero];
@@ -173,7 +181,7 @@ export async function simulateSkills(game, motor, { build, automatic = false, va
     }
   }
   return { build, lineup, heroes, before, after: best.after, tested, suggestion, signature, bench,
-    phase, perEpisode: N.fases.por_regiao };
+    phase, referencePhase: huntReference, perEpisode: N.fases.por_regiao };
 }
 
 export async function skillsBridge(nickname, request) {

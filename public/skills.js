@@ -53,6 +53,7 @@ function skillComparison(result, labels = ['Atual', 'Simulado']) {
     ['DPS total', 'dps', number], ['Bônus de dano em área', 'area', percent], ['Resistência estimada', 'resistance', number],
     ['Vida', 'life', number], ['Redução de dano', 'reduction', percent],
     ['Cura por segundo', 'healing', number], ['Velocidade de andar', 'walk', value => number(value) + '×'],
+    ['Bônus total de XP', 'xp', value => percent(value - 1)],
     ['Bônus de moedas da party', 'partyCoins', percent],
     ['Bônus de moedas do Legacy', 'legacyCoins', percent],
     ['Bônus de moedas total', 'coins', value => percent(value - 1)]
@@ -91,7 +92,7 @@ function skillsPanel(account) {
     output.replaceChildren();
     status.textContent = !lineup.length ? 'Conecte a conta para carregar a party.' :
       view.build === 'sustain' ? 'Distribuição fixa de defesa e cura para Knight, Druid e Sorcerer com 14 pontos cada.' :
-      view.build === 'hunt-damage' ? 'A comparação combina DPS com o bônus de dano em área, velocidade de andar e moedas.' :
+      view.build === 'hunt-damage' ? 'A simulação minimiza o tempo de clear do episódio 13, fase 1, com o Berserker atual.' :
       view.build.endsWith('defense') ? 'A resistência considera a vida, a redução de dano e a cura da party durante o combate.' :
       'A simulação busca o maior DPS da party contra o boss.';
     simulate.disabled = !lineup.length;
@@ -112,6 +113,11 @@ function skillsPanel(account) {
     summary.append(el('strong', points + ' pontos · ' + result.lineup.join(' · ')),
       el('span', result.build === 'sustain' ? skillProfiles[result.build] : legacyNumber.format(result.tested) + ' distribuições avaliadas'), apply);
     output.replaceChildren(summary, el('p', phaseLabel(result.phase, result.perEpisode)), skillComparison(result));
+    if (result.build === 'hunt-damage' && Number.isFinite(result.after.clearSeconds)) {
+      const seconds = value => legacyNumber.format(value) + ' s';
+      summary.after(el('p', 'Referência ' + phaseLabel(result.referencePhase, result.perEpisode) +
+        ' · Clear previsto ' + seconds(result.before.clearSeconds) + ' → ' + seconds(result.after.clearSeconds)));
+    }
     if (apply.disabled) status.textContent = 'A party já usa esta distribuição.';
     async function confirm(swap) {
       const suggestion = result.suggestion;
