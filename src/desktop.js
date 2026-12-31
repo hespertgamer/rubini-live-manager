@@ -2,7 +2,8 @@ import { app, BrowserWindow, ipcMain, screen } from 'electron';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Worker } from 'node:worker_threads';
-import { offlineBoard } from './legacy.js';
+import { offlineBoard, legacyLayout } from './legacy.js';
+import { legacyPreset } from './legacy-presets.js';
 import { AccountStore, accountView, inventoryMode, huntMode } from './accounts.js';
 import { FuryMonitor } from './monitor.js';
 import { HistoryStore } from './history.js';
@@ -40,7 +41,9 @@ if (!app.requestSingleInstanceLock()) {
     app.setAppUserModelId('live.rubini.manager');
     const directory = app.isPackaged ? path.join(app.getPath('userData'), 'data') : path.join(root, 'data');
     const store = await new AccountStore(directory).load();
-    const history = new HistoryStore(path.join(directory, 'history'));
+    const history = new HistoryStore(path.join(directory, 'history'), () => {
+      if (window && !window.isDestroyed()) window.webContents.send('history:changed');
+    });
     monitor = new FuryMonitor(store, history);
     liveWord = new LiveWord(monitor, BrowserWindow);
     ipcMain.handle('manager:request', async (event, route, body) => {
@@ -49,35 +52,41 @@ if (!app.requestSingleInstanceLock()) {
       if (route === 'accounts' && body === undefined)
         return store.accounts.map(account => accountView(account, monitor.state(account.id)));
       if (route === 'discovery' && body === undefined) return monitor.discovery;
-      if (route === 'history/live' && body === undefined) {
-        const batches = await Promise.all(store.accounts.map(async account => {
-          const entries = await history.recent(account.id, 120);
-          return entries.map(entry => ({ ...entry, account: account.displayName, accountId: account.id }));
-        }));
-        return batches.flat().sort((a, b) => String(a.at).localeCompare(String(b.at))).slice(-120);
-      }
+      if (route === 'history/live' && body === undefined) return history.live(store.accounts);
       if (route === 'discovery/scan' && body && typeof body === 'object') return monitor.discover();
       if (route === 'accounts' && body && typeof body === 'object') return store.create(body.displayName);
-      const match = typeof route === 'string' && /^accounts\/([a-f0-9-]+)\/(open|login|update|remove|history|loot|legacy|skills)$/.exec(route);
+      const match = typeof route === 'string' && /^accounts\/([a-f0-9-]+)\/(open|login|update|remove|history|loot|legacy|skills|forge)$/.exec(route);
       if (!match || !body || typeof body !== 'object') throw new Error('Operação inválida.');
       const [, id, action] = match;
       if (action === 'loot') return monitor.searchLoot(id, body);
+      if (action === 'forge') return monitor.compareForge(id, body);
       if (action === 'skills') return monitor.skills(id, body);
       if (action === 'legacy') {
         store.get(id);
         if (body.action === 'quote') return monitor.quoteLegacy(id, body.simulation);
-        if (body.action === 'apply') return monitor.applyLegacy(id, body.quote, body.method);
+        if (body.action === 'apply') return monitor.applyLegacy(id, body.quote, body.method, body.montage, body.confirmedCost);
         const board = monitor.state(id).identity?.legacy || offlineBoard;
+        if (body.action === 'presetDefaults') return legacyPreset(body.preset);
+        if (body.action === 'presetSave') return store.saveLegacyPreset(id, body.preset, body.groups, board);
+        if (body.action === 'layoutSave') return store.saveLegacyLayout(id, body.preset, body.ids, board);
         if (body.action === 'priorities') {
           await store.saveLegacyPriorities(id, body.priorities, board);
           return { ok: true };
         }
-        if (!body.priorities) return board;
-        const keep = board.points != null && body.keep === true;
-        const result = await simulateBoard(id, board, {
-          priorities: body.priorities, points: board.points ?? body.points,
+        if (!body.priorities && !body.preset) return board;
+        const keep = !body.preset && board.points != null && body.keep === true;
+        const layout = body.preset && store.get(id).legacyLayouts?.[body.preset];
+        const groups = body.preset ? store.get(id).legacyPresets?.[body.preset] ?? legacyPreset(body.preset) : undefined;
+        const result = layout && !body.automatic ? legacyLayout(board, layout) : await simulateBoard(id, board, {
+          preset: body.preset, groups,
+          fill: body.fill === true, priorities: body.priorities, points: board.points ?? body.points,
           keep
         });
+        if (layout && body.automatic) await store.saveLegacyLayout(id, body.preset, null, board);
+        if (groups) {
+          result.priorities = groups;
+          result.requested = groups.flat();
+        }
         if (board.points != null) result.simulation = monitor.rememberLegacy(id, board, result.order, keep);
         return result;
       }
@@ -116,7 +125,9 @@ if (!app.requestSingleInstanceLock()) {
             await monitor.syncGame(id, body.resetTierAttempts === true);
           await monitor.logAction(id, 'settings', 'ok', { fields: Object.keys(body).filter(k =>
             ['furyEnabled', 'owlEnabled', 'cloverEnabled', 'millEnabled', 'furyMode', 'inventoryMode', 'inventoryRules', 'bagThreshold', 'bagFillPercent', 'bagPowerLimit', 'huntMode', 'upgrade', 'bestiaryEnabled', 'eventsEnabled', 'streamChestEnabled',
-              'farmImprovement', 'clearPhase', 'raidEnabled', 'liveWordEnabled', 'tierEnabled', 'tierSelections', 'recoveryEnabled', 'resetTierAttempts'].includes(k)) });
+              'farmImprovement', 'clearPhase', 'raidEnabled', 'liveWordEnabled', 'tierEnabled', 'tierSelections', 'recoveryEnabled', 'resetTierAttempts'].includes(k)),
+            values: Object.fromEntries(['huntMode', 'farmImprovement', 'clearPhase'].filter(k => k in body)
+              .map(k => [k, body[k]])) });
           if (previous !== inventoryMode(store.get(id))) monitor.resetBags(id);
           if (changingHunt) {
             const state = monitor.state(id);

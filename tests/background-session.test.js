@@ -44,3 +44,34 @@ test('recusa destinos externos e permite reconectar após falha', async () => {
   assert.equal(await retry, true);
   sessions.close();
 });
+
+test('reutiliza a conexão para avisos do histórico e consultas simultâneas', async () => {
+  const sessions = new BackgroundSessions(FakeSocket);
+  const address = 'ws://127.0.0.1:9222/devtools/page/history';
+  const ready = sessions.ensure(address);
+  const socket = FakeSocket.instances.at(-1);
+  socket.open();
+  socket.reply({ id: 2, result: {} });
+  await ready;
+  let notifications = 0;
+  const subscription = sessions.observeHistory(address, () => notifications++);
+  await Promise.resolve();
+  assert.equal(socket.sent.at(-1).method, 'Runtime.enable');
+  socket.reply({ id: socket.sent.at(-1).id, result: {} });
+  await new Promise(setImmediate);
+  const binding = socket.sent.at(-1);
+  assert.equal(binding.method, 'Runtime.addBinding');
+  socket.reply({ id: binding.id, result: {} });
+  const name = await subscription;
+  socket.reply({ method: 'Runtime.bindingCalled', params: { name: 'other', payload: 'history' } });
+  socket.reply({ method: 'Runtime.bindingCalled', params: { name, payload: 'history' } });
+  assert.equal(notifications, 1);
+  const first = sessions.evaluate(address, 'first');
+  const second = sessions.evaluate(address, 'second');
+  await Promise.resolve();
+  const [a, b] = socket.sent.slice(-2);
+  socket.reply({ id: b.id, result: { result: { value: 2 } } });
+  socket.reply({ id: a.id, result: { result: { value: 1 } } });
+  assert.deepEqual(await Promise.all([first, second]), [1, 2]);
+  sessions.close();
+});

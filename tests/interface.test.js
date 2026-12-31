@@ -12,7 +12,11 @@ class Element {
     for (const node of nodes) node.parentElement = this;
     this.children.push(...nodes);
   }
-  replaceChildren(...nodes) { this.children = [...nodes]; }
+  replaceChildren(...nodes) { this.children = []; this.append(...nodes); }
+  after(...nodes) {
+    const siblings = this.parentElement.children;
+    siblings.splice(siblings.indexOf(this) + 1, 0, ...nodes);
+  }
   setAttribute(key, value) { this.attributes[key] = value; }
   removeAttribute(key) { delete this.attributes[key]; }
   get lastElementChild() { return this.children.at(-1); }
@@ -24,6 +28,11 @@ class Element {
       if (nested) return nested;
     }
     return null;
+  }
+  querySelectorAll(tag) {
+    return this.children.flatMap(child => [
+      ...(child.tag === tag ? [child] : []), ...(child.querySelectorAll?.(tag) ?? [])
+    ]);
   }
   matches() { return false; }
   showModal() { this.open = true; }
@@ -63,6 +72,9 @@ test('interface alterna contas e seções sem reconstruir controles a cada atual
       onUpdate() {},
       request: async (route, body) => {
         calls.push(route);
+        if (route === 'accounts/b/legacy' && body.action === 'presetDefaults') {
+          return [['dano', 'xp'], ['slot'], ['po']];
+        }
         if (route === 'history/live') return liveRows;
         if (route === 'accounts/b/legacy' && body.action === 'priorities') {
           accounts[1].legacyPriorities = structuredClone(body.priorities);
@@ -325,6 +337,35 @@ test('interface alterna contas e seções sem reconstruir controles a cada atual
     ['dano'], ['xp'], ['slot', 'valioso', 'sorte', 'bag_dupla', 'rally_dura'], ['andar']
   ]);
   assert.equal(suggest.hidden, true);
+  const distribution = empty.querySelector('select');
+  assert.deepEqual(distribution.children.map(option => option.value), ['custom', 'xp', 'gold', 'boss']);
+  distribution.value = 'boss';
+  await distribution.onchange();
+  assert.equal(empty.children.find(node => node.className === 'legacy-priorities').hidden, false);
+  const simulate = descendants(empty).find(node => node.textContent === 'Simular distribuição');
+  assert.equal(simulate.disabled, false);
+  distribution.value = 'custom';
+  distribution.onchange();
+  assert.equal(empty.children.find(node => node.className === 'legacy-priorities').hidden, false);
+  const options = { nodes: { cost: 100, removed: 1, added: 1 }, reset: { cost: 300, removed: 3, added: 3 } };
+  const request = context.window.rubiniManager.request;
+  context.window.rubiniManager.request = async (route, body) => body.action === 'quote' ? {
+    quote: 'quote', montage: 0, balance: 500, price: 100,
+    destinations: [{ number: 0, ...options }, { number: 2, ...options, nodes: { cost: 0, removed: 0, added: 3 } }]
+  } : body;
+  const confirmation = vm.runInContext("confirmLegacy('accounts/b/legacy', 'simulation', 'b')", context);
+  await new Promise(setImmediate);
+  const legacyDialog = nodes.get('#legacy-apply');
+  const confirm = legacyDialog.lastElementChild.lastElementChild;
+  assert.equal(confirm.disabled, true);
+  const destination = legacyDialog.querySelector('select');
+  assert.deepEqual(destination.children.map(option => option.value), ['', '0', '2']);
+  destination.value = '2';
+  destination.onchange();
+  assert.equal(confirm.disabled, false);
+  await confirm.onclick();
+  assert.deepEqual(structuredClone(await confirmation), { action: 'apply', quote: 'quote', method: 'nodes', montage: 2 });
+  context.window.rubiniManager.request = request;
   vm.runInContext(await readFile(new URL('../public/skills.js', import.meta.url), 'utf8'), context);
   accounts[1].identity.characters = [{ name: 'Knight' }, { name: 'Paladin' }];
   accounts[1].identity.tierCatalog = [{ hero: 'Monk', slots: [] }];
@@ -334,8 +375,57 @@ test('interface alterna contas e seções sem reconstruir controles a cada atual
   const skills = nodes.get('#accounts').children[0].children.find(item => item.className === 'workspace-content').children[0];
   assert.equal(skills.children[1].children.length, 1);
   const build = skills.children[1].lastElementChild.lastElementChild;
-  assert.deepEqual(build.children.map(option => option.textContent), ['Boss – Dano', 'Boss – Defesa', 'Hunt – Dano', 'Hunt – Defesa', 'Sustain']);
+  assert.deepEqual(build.children.map(option => option.textContent), ['Boss – Dano', 'Boss – Defesa', 'Hunt – Dano', 'Hunt – Defesa', 'Sustain', 'Personalizar por fase']);
   assert.equal(build.value, 'boss-damage');
+  context.phaseAccount = { id: 'phase-default-test', identity: { connected: true, maximum: 180,
+    perEpisode: 10, currentPhase: 171, characters: [{ name: 'Knight' }] } };
+  const phasePanel = vm.runInContext('skillsPanel(phaseAccount)', context);
+  const choices = phasePanel.children[1];
+  const phaseBuild = choices.children[0].children[0];
+  phaseBuild.value = 'hunt-hybrid';
+  phaseBuild.onchange();
+  const episodeSelect = choices.children[1].children[0];
+  const stageSelect = choices.children[2].children[0];
+  assert.equal(episodeSelect.value, '18');
+  assert.equal(stageSelect.value, '1');
+  episodeSelect.value = '16';
+  episodeSelect.onchange();
+  stageSelect.value = '7';
+  stageSelect.onchange();
+  context.phaseAccount.identity.currentPhase = 172;
+  vm.runInContext('liveBindings.at(-1)(phaseAccount)', context);
+  assert.equal(stageSelect.value, '7');
+  phaseBuild.value = 'sustain';
+  phaseBuild.onchange();
+  phaseBuild.value = 'hunt-hybrid';
+  phaseBuild.onchange();
+  assert.equal(episodeSelect.value, '18');
+  assert.equal(stageSelect.value, '2');
+  const stats = { clearSeconds: 100, cooldownSeconds: 120, minimumLife: 500, safe: true, dps: 10 };
+  const hero = { hero: 'Knight', points: 1, current: { muralha: 1, furia: 0 },
+    rows: ['muralha', 'furia'].map(name => ({ name, nodes: [] })) };
+  const levels = [
+    { level: 0, after: stats, targets: [hero.current] },
+    { level: 1, after: { ...stats, clearSeconds: 90, safe: false }, targets: [{ muralha: 0, furia: 1 }] }
+  ];
+  let simulations = 0;
+  context.window.rubiniManager.request = async () => {
+    simulations++;
+    return { build: 'hunt-hybrid', lineup: ['Knight'], heroes: [hero], levels, before: stats,
+      referencePhase: 172, perEpisode: 10, cooldown: 65, tested: 2 };
+  };
+  await phasePanel.children[2].onclick();
+  const slider = phasePanel.querySelector('input');
+  assert.equal(slider.value, '0');
+  slider.value = '1';
+  slider.oninput();
+  assert.match(phasePanel.children[3].textContent, /ultrapassa/);
+  assert.equal(phasePanel.querySelector('small').textContent, '1 → 0 pontos');
+  slider.value = '0';
+  slider.oninput();
+  assert.equal(phasePanel.querySelector('small').textContent, '1 → 1 pontos');
+  assert.equal(simulations, 1);
+  context.window.rubiniManager.request = request;
   const loot = vm.runInContext('lootPanel(currentAccount)', context);
   await new Promise(setImmediate);
   const explorer = loot.children.find(node => node.className === 'loot-explorer');

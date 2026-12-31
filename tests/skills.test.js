@@ -1,7 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import vm from 'node:vm';
-import { skillsExpression } from '../src/skills.js';
+import { skillsExpression, sustain } from '../src/skills.js';
+import { clearBuildSnapshot } from '../src/clear-build.js';
 
 test('Sustain lê nós não enumeráveis e distribui pontos acima de 14 sem perder pontos', async () => {
   const f = fixture();
@@ -90,8 +91,106 @@ function fixture() {
     window: { SITE: { estadoDaSessao: () => ({ logado: true, nick: 'Conta' }) } } };
   const run = request => vm.runInNewContext(skillsExpression('Conta', request), context);
   const simulate = async build => (await run({ action: 'simulate', build })).result;
-  return { game, motor, commands, run, simulate };
+  return { game, motor, commands, run, simulate, context };
 }
+
+test('personalizar por fase informa quando nenhuma distribuição é segura sem usar previsão de vitória', async () => {
+  const f = fixture();
+  f.game.e.fase.maxima = 130;
+  f.game.N.grupo.dano_do_monstro_por_heroi_a_mais = 0.5;
+  f.game.N.ondas.ondas_ate_o_boss = 8;
+  f.game.v.golpe = { dura_s: 13, espera_total_s: 78, x: 2 };
+  f.motor.ritmoDaFase = () => { throw new Error('Previsão de vitória indisponível.'); };
+  f.motor.statsDaFase = (_n, phase) => ({ vida_do_monstro: 100000, monstros_por_onda_max: 4,
+    dano_do_monstro_por_s: phase === 130 ? 1000000 : 1 });
+  const request = { action: 'simulate', build: 'hunt-hybrid', targetPhase: 130 };
+  const failed = await f.run(request);
+  assert.equal(failed.ok, true);
+  assert.equal(failed.result.unavailable, true);
+  assert.ok(failed.result.minimumLife < 0);
+  const viable = await f.run({ ...request, targetPhase: 129 });
+  assert.equal(viable.result.after.safe, true);
+  assert.equal(viable.result.cooldown, 65);
+  assert.equal(f.commands.length, 0);
+});
+
+test('clear medido com Sustain calibra a fase e limita o risco da build mais rápida', async () => {
+  const f = fixture();
+  const { game, motor } = f;
+  game.e.elenco = game.v.em_campo = Object.keys(sustain);
+  game.e.herois = {};
+  game.e.fase = { atual: 160, maxima: 160 };
+  game.N.grupo.dano_do_monstro_por_heroi_a_mais = 0.5;
+  game.N.ondas.ondas_ate_o_boss = 8;
+  game.v.golpe = { dura_s: 13, espera_total_s: 78, x: 2 };
+  for (const [hero, branches] of Object.entries(sustain)) {
+    game.e.herois[hero] = { nos: { ...branches } };
+    game.v.herois[hero] = { pontos: 14 };
+    game.N.arvore.nos[hero] = Object.fromEntries(Object.entries(branches).map(([name, count]) =>
+      [name, Array(count + 1).fill({})]));
+  }
+  motor.statsDaFase = () => ({ vida_do_monstro: 5000000, dano_do_monstro_por_s: 3900, monstros_por_onda_max: 5 });
+  motor.juntaOTime = (_n, sheets) => ({
+    dano: 400000 + sheets[0].furia * 25000, velocidade: 1, dano_com_frenesi: 0, area: 300000,
+    vida: 500000, passa: 0.22 + Math.max(0, 8 - sheets[0].muralha) * 0.2, cura: 1900, cura_fora: 1,
+    andar: 1.3, moedas: 0, herois: 3
+  });
+  const request = { action: 'simulate', build: 'hunt-hybrid', targetPhase: 160 };
+  assert.equal((await f.run(request)).result.unavailable, true);
+  const { result } = await f.run({ ...request, clearTimes: [715.2] });
+  assert.equal(result.calibration.seconds, 715.2);
+  assert.ok(result.after.clearSeconds < result.before.clearSeconds);
+  assert.ok(result.after.minimumLife > 0);
+  assert.ok(result.after.exposure <= result.before.exposure);
+  assert.equal(result.heroes[0].target.muralha, 8);
+  const center = result.levels.find(item => item.level === 0);
+  assert.deepEqual(center.targets, result.heroes.map(item => item.target));
+  for (const choice of result.levels) {
+    assert.ok(choice.after.minimumLife > 0);
+    choice.targets.forEach((target, index) => {
+      assert.equal(Object.values(target).reduce((sum, points) => sum + points, 0), result.heroes[index].points);
+    });
+    if (choice.level < 0) assert.ok(choice.after.exposure < center.after.exposure);
+    if (choice.level > 0) assert.ok(choice.after.clearSeconds < center.after.clearSeconds);
+  }
+  const build = clearBuildSnapshot(game);
+  game.e.herois.Knight.nos = { muralha: 7, lamina: 6, furia: 1 };
+  const historical = (await f.run({ ...request, clearRecords: [{ build, durationSeconds: 715.2 }] })).result;
+  assert.equal(historical.calibration.source, 'recorded-build');
+  assert.equal(historical.calibration.seconds, 715.2);
+  assert.equal(historical.after.safe, true);
+  f.context.__rubiniClearHistory = { game, combat: { phase: 160, build: clearBuildSnapshot(game), deaths: 0,
+    fury: { samples: 8, min: 0.98 }, cooldown: { samples: 30, min: 0.94 } } };
+  const live = (await f.run(request)).result;
+  assert.equal(live.calibration.source, 'live-combat');
+  assert.equal(live.calibration.riskFactor, 1.48);
+  assert.ok(live.after.clearSeconds <= live.before.clearSeconds + 1e-8);
+  assert.equal(f.commands.length, 0);
+});
+
+test('fase já liberada usa Sustain como referência provisória sem inventar um tempo observado', async () => {
+  const f = fixture();
+  const { game, motor } = f;
+  game.e.elenco = game.v.em_campo = Object.keys(sustain);
+  game.e.herois = {};
+  game.e.fase = { atual: 160, maxima: 172 };
+  game.N.grupo.dano_do_monstro_por_heroi_a_mais = 0.5;
+  game.N.ondas.ondas_ate_o_boss = 8;
+  game.v.golpe = { dura_s: 13, espera_total_s: 78, x: 2 };
+  for (const [hero, branches] of Object.entries(sustain)) {
+    game.e.herois[hero] = { nos: { ...branches } };
+    game.v.herois[hero] = { pontos: 14 };
+    game.N.arvore.nos[hero] = Object.fromEntries(Object.entries(branches).map(([name, count]) =>
+      [name, Array(count + 1).fill({})]));
+  }
+  motor.juntaOTime = () => ({ dano: 400000, velocidade: 1, dano_com_frenesi: 0, area: 300000,
+    vida: 500000, passa: 0.22, cura: 1900, cura_fora: 1, andar: 1.3, moedas: 0, herois: 3 });
+  motor.statsDaFase = () => ({ vida_do_monstro: 5000000, dano_do_monstro_por_s: 3900, monstros_por_onda_max: 5 });
+  const { result } = await f.run({ action: 'simulate', build: 'hunt-hybrid', targetPhase: 160 });
+  assert.equal(result.calibration.source, 'assumed-sustain');
+  assert.equal(result.calibration.seconds, undefined);
+  assert.equal(result.after.safe, true);
+});
 
 test('hunt por dano considera bônus de área ao comparar distribuições', async () => {
   const f = fixture();

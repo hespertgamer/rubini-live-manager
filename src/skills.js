@@ -1,6 +1,7 @@
 import { spendingSnapshot, spendingResult } from './spending.js';
+import { clearBuildSnapshot } from './clear-build.js';
 
-export const skillBuilds = ['boss-damage', 'boss-defense', 'hunt-damage', 'hunt-defense', 'sustain'];
+export const skillBuilds = ['boss-damage', 'boss-defense', 'hunt-damage', 'hunt-defense', 'sustain', 'hunt-hybrid'];
 export const sustain = {
   Knight: { muralha: 8, lamina: 6, furia: 0 },
   Druid: { cura: 8, terra: 0, companheiro: 6 },
@@ -63,7 +64,7 @@ export function allocations(branches, points) {
   return choices;
 }
 
-export async function simulateSkills(game, motor, { build, automatic = false, valid = () => true }) {
+export async function simulateSkills(game, motor, { build, targetPhase, clearTimes = [], clearRecords = [], automatic = false, valid = () => true }) {
   const { N, v, config } = game;
   const state = JSON.parse(JSON.stringify(game.e));
   const lineup = [...v.em_campo];
@@ -92,7 +93,11 @@ export async function simulateSkills(game, motor, { build, automatic = false, va
       choices: fixed ? [sustainTarget(hero, points, current, branches)] : allocations(branches, points) };
   }
   const phase = state.fase.atual;
-  const huntReference = 12 * N.fases.por_regiao + 1;
+  const hybrid = build === 'hunt-hybrid';
+  if (hybrid && (!Number.isSafeInteger(targetPhase) || targetPhase < 1 ||
+      !Number.isSafeInteger(state.fase.maxima) || targetPhase > state.fase.maxima))
+    throw new Error('Escolha uma fase liberada no jogo.');
+  const huntReference = hybrid ? targetPhase : 12 * N.fases.por_regiao + 1;
   // Conditional bonuses only contribute while Berserker is active in the game.
   const frenzy = v.frenesi?.do_presente && N.frenesi.multiplicador_cheia > 1
     ? (v.frenesi.multiplicador - 1) / (N.frenesi.multiplicador_cheia - 1)
@@ -105,21 +110,118 @@ export async function simulateSkills(game, motor, { build, automatic = false, va
   const original = motor.timeDe(N, state);
   const dps = time => time.dano * (1 + time.dano_com_frenesi * frenzy) *
     Math.min(N.arvore.teto_de_velocidade, Math.max(speed, time.velocidade * speed));
-  const baseline = motor.ritmoDaFase(N, original, phase, frenzy);
+  const baseline = hybrid ? null : motor.ritmoDaFase(N, original, phase, frenzy);
+  const enemy = hybrid ? motor.statsDaFase(N, targetPhase) : null;
+  const bossFactors = hybrid ? motor.bossDaFase(N, targetPhase) : null;
+  const activeWave = hybrid ? game.e.luta?.onda : null;
+  const liveMonster = activeWave?.fase === phase && activeWave.tipo === 'comum' &&
+    activeWave.monstros?.find(item => item.vida_max > 0);
+  const currentSustain = hybrid && lineup.length === 3 && Object.entries(sustain).every(([hero, target]) =>
+    lineup.includes(hero) && Object.entries(target).every(([branch, count]) => trees[hero].current[branch] >= count));
+  const observations = hybrid ? globalThis.__rubiniHuntObservation : null;
+  if (observations?.game === game && liveMonster) {
+    observations.waveHealth ??= new Map();
+    observations.waveHealth.set(phase, { hp: liveMonster.vida_max, extra: v.time.engrossa });
+  }
+  const observedWave = observations?.game === game ? observations.waveHealth?.get(targetPhase) : null;
+  const currentWave = observations?.game === game ? observations.waveHealth?.get(phase) : null;
+  const phaseHp = hybrid && targetPhase !== phase && currentWave ? motor.statsDaFase(N, phase).vida_do_monstro : null;
+  const waveRatio = phaseHp > 0 ? currentWave.hp / phaseHp : null;
+  const measured = observations?.game === game && observations.last?.build
+    ? observations.rows?.filter(row => row.phase === targetPhase && row.build === observations.last.build) ?? [] : [];
+  const runs = measured.filter(row => row.runs > 0 && row.runSeconds > 0);
+  const recorded = clearTimes.filter(value => Number.isFinite(value) && value > 0).sort((a, b) => a - b);
+  const measuredSeconds = runs.length ? runs.reduce((sum, row) => sum + row.runSeconds, 0) /
+    runs.reduce((sum, row) => sum + row.runs, 0) : recorded[Math.floor(recorded.length / 2)];
+  // A completed clear supplies a time reference, not a measured life margin.
+  // Compare cumulative exposure with Sustain and separately test the cooldown.
+  const snapshot = hybrid ? clearBuildSnapshot(game) : null;
+  const compatible = row => snapshot && row?.build?.context === snapshot.context &&
+    lineup.every(hero => {
+      const counts = row.build.skills?.[hero], branches = N.arvore.nos[hero];
+      return counts && Object.keys(branches).every(key => Number.isSafeInteger(counts[key]) &&
+        counts[key] >= 0 && counts[key] <= branches[key].length) &&
+        Object.values(counts).reduce((a, b) => a + b, 0) <= trees[hero].points;
+    });
+  const groups = new Map();
+  for (const row of clearRecords.filter(compatible)) {
+    const key = JSON.stringify(row.build.skills);
+    if (!groups.has(key)) groups.set(key, { build: row.build, times: [] });
+    if (Number.isFinite(row.durationSeconds) && row.durationSeconds > 0) groups.get(key).times.push(row.durationSeconds);
+  }
+  const ranked = [...groups.values()].map(group => {
+    group.times.sort((a, b) => a - b);
+    return { ...group, median: group.times[Math.floor(group.times.length / 2)] ?? Infinity };
+  }).sort((a, b) => a.median - b.median);
+  const recordedBuild = ranked[0]?.build;
+  const fallbackTimes = clearRecords.filter(row => !row.build).map(row => row.durationSeconds)
+    .concat(recorded).filter(n => Number.isFinite(n) && n > 0).sort((a, b) => a - b);
+  const observer = globalThis.__rubiniClearHistory;
+  const liveCombat = hybrid && observer?.game === game && observer.combat?.phase === targetPhase &&
+    JSON.stringify(observer.combat.build) === JSON.stringify(snapshot) ? observer.combat : null;
+  const healthyCombat = combat => combat && !combat.deaths && combat.fury?.samples >= 4 &&
+    combat.cooldown?.samples >= 12 && Number.isFinite(combat.fury.min) && Number.isFinite(combat.cooldown.min) &&
+    Math.min(combat.fury.min, combat.cooldown.min) >= 0.7;
+  const currentBuildMatches = build => build && lineup.every(hero =>
+    JSON.stringify(build.skills?.[hero]) === JSON.stringify(snapshot?.skills?.[hero]));
+  const liveHealthy = healthyCombat(liveCombat);
+  let referenceTime, referenceSkills, referenceSource, referenceSeconds;
+  let referenceCombat;
+  if (liveHealthy) {
+    referenceSkills = snapshot.skills;
+    referenceSource = 'live-combat';
+    referenceCombat = liveCombat;
+    const times = clearRecords.filter(row => compatible(row) && currentBuildMatches(row.build))
+      .map(row => row.durationSeconds).filter(n => Number.isFinite(n) && n > 0).sort((a, b) => a - b);
+    referenceSeconds = times[Math.floor(times.length / 2)];
+  } else if (hybrid && recordedBuild) {
+    referenceSkills = recordedBuild.skills;
+    referenceSeconds = Number.isFinite(ranked[0].median) ? ranked[0].median : undefined;
+    referenceSource = 'recorded-build';
+    referenceCombat = clearRecords.find(row => compatible(row) &&
+      JSON.stringify(row.build.skills) === JSON.stringify(recordedBuild.skills) && healthyCombat(row.combat))?.combat;
+  } else if (currentSustain && measuredSeconds > 0 && !measured.some(row => row.deaths > 0)) {
+    referenceSkills = Object.fromEntries(lineup.map(hero => [hero, trees[hero].current]));
+    referenceSeconds = measuredSeconds;
+    referenceSource = runs.length ? 'session' : 'history';
+  } else if (hybrid && lineup.length === 3 && Object.keys(sustain).every(hero =>
+    lineup.includes(hero) && trees[hero].points >= 14) && (fallbackTimes.length || targetPhase < state.fase.maxima)) {
+    referenceSkills = Object.fromEntries(lineup.map(hero => [hero, sustainTarget(hero, trees[hero].points,
+      trees[hero].current, N.arvore.nos[hero])]));
+    referenceSeconds = fallbackTimes[Math.floor(fallbackTimes.length / 2)];
+    referenceSource = 'assumed-sustain';
+  }
+  if (referenceSkills) {
+    const saved = lineup.map(hero => state.herois[hero].nos);
+    lineup.forEach(hero => { state.herois[hero].nos = referenceSkills[hero]; });
+    referenceTime = motor.timeDe(N, state);
+    lineup.forEach((hero, index) => { state.herois[hero].nos = saved[index]; });
+  }
+  let reference;
+  const slots = hybrid && N.ondas.cabem_na_faixa?.find(row => row.tamanho === enemy.tamanho);
+  const furyDuration = v.golpe?.dura_s;
+  const furyCycle = v.golpe?.espera_total_s;
+  const furyShare = furyDuration > 0 && furyCycle >= furyDuration ? furyDuration / furyCycle : 0;
+  const furyBoost = 1 + furyShare * ((v.golpe?.x ?? N.presenca?.golpe_x ?? 1) - 1);
+  const cooldown = furyShare ? furyCycle - furyDuration : 0;
+  if (hybrid && ![enemy.vida_do_monstro, enemy.dano_do_monstro_por_s, enemy.monstros_por_onda_max,
+    bossFactors[0], bossFactors[1], N.grupo.dano_do_monstro_por_heroi_a_mais].every(Number.isFinite))
+    throw new Error('O jogo ainda não forneceu os dados de combate da fase selecionada.');
   const extra = original.engrossa ?? lineup.length - 1;
   const duration = boss ? motor.statsDaFase(N, phase).vida_do_monstro *
     (1 + N.grupo.vida_do_monstro_por_heroi_a_mais * extra) * motor.bossDaFase(N, phase)[0] / dps(original)
-    : baseline.segundos_por_fase;
+    : baseline?.segundos_por_fase;
   const walkSpeed = (N.ondas.andar_sempre_x || 1) *
     (1 + frenzy * ((N.frenesi.andar_cheia ?? N.frenesi.multiplicador_cheia) - 1));
-  const waves = baseline.fases > 0 ? baseline.ondas / baseline.fases : 1;
-  const walkTime = boss ? 0 : Math.min(duration, waves * N.ondas.andar_entre_ondas_s /
+  const waves = baseline?.fases > 0 ? baseline.ondas / baseline.fases : 1;
+  const walkTime = boss || hybrid ? 0 : Math.min(duration, waves * N.ondas.andar_entre_ondas_s /
     (walkSpeed * Math.min(original.andar, N.arvore.teto_de_andar ?? Infinity)));
   const assess = time => {
-    const healing = time.cura * (duration - walkTime) +
-      N.heroi.cura_fora_da_luta_por_s * time.cura_fora * time.vida * walkTime;
+    const estimate = hybrid ? hybridClear(time) : null;
+    const healing = time.cura * (estimate?.combatSeconds ?? (duration - walkTime)) +
+      N.heroi.cura_fora_da_luta_por_s * time.cura_fora * time.vida * (estimate?.walkSeconds ?? walkTime);
     return {
-      ...(build === 'hunt-damage' && { clearSeconds: clearTime(time) }),
+      ...(hybrid ? estimate : build === 'hunt-damage' && { clearSeconds: clearTime(time) }),
       dps: dps(time), area: Number.isFinite(time.area) ? time.area : 0,
       resistance: (time.vida + healing) / time.passa,
       life: time.vida, reduction: 1 - time.passa, healing: time.cura,
@@ -129,6 +231,76 @@ export async function simulateSkills(game, motor, { build, automatic = false, va
     };
   };
   const before = assess(original);
+  if (referenceTime) {
+    const baseline = hybridClear(referenceTime);
+    if (baseline.clearSeconds > 0 && Number.isFinite(baseline.exposure)) {
+      reference = { exposure: baseline.exposure, cooldownRisk: baseline.cooldownRisk,
+        scale: referenceSeconds > 0 ? referenceSeconds / baseline.clearSeconds : 1,
+        seconds: referenceSeconds, source: referenceSource,
+        // Measured health headroom allows a bounded increase in offensive risk.
+        riskFactor: referenceCombat ? 1 + Math.min(0.5, Math.max(0, Math.min(
+          referenceCombat.fury.min, referenceCombat.cooldown.min) - 0.7) * 2) : 1,
+        combat: referenceCombat && { fury: referenceCombat.fury.min, cooldown: referenceCombat.cooldown.min } };
+    }
+    Object.assign(before, hybridClear(original));
+  }
+  function hybridClear(time) {
+    const extra = time.engrossa ?? lineup.length - 1;
+    const hp = enemy.vida_do_monstro * (1 + N.grupo.vida_do_monstro_por_heroi_a_mais * extra);
+    const incoming = enemy.dano_do_monstro_por_s * (1 + N.grupo.dano_do_monstro_por_heroi_a_mais * extra) * time.passa;
+    const count = enemy.monstros_por_onda_max;
+    const visible = Math.min(count, (lineup.length > 1 ? slots?.grupo : slots?.um_heroi) ?? count);
+    const monsterHp = observedWave?.extra === extra && observedWave.hp > 0 ? observedWave.hp :
+      targetPhase === phase && liveMonster ? liveMonster.vida_max :
+      waveRatio > 0 && currentWave.extra === extra ? enemy.vida_do_monstro * waveRatio : hp;
+    const attack = dps(time);
+    const area = Math.max(0, time.area || 0) * attack / time.dano;
+    let waveSeconds = 0, waveLoss = 0, peakLoss = 0;
+    for (let remaining = count; remaining > 0; remaining--) {
+      const attackers = Math.min(remaining, visible);
+      const seconds = monsterHp / (attack + area * (attackers - 1));
+      waveSeconds += seconds;
+      waveLoss += (incoming * attackers - time.cura) * seconds;
+      peakLoss = Math.max(peakLoss, waveLoss);
+    }
+    const bossSpeed = 1 + frenzy * ((N.frenesi.no_boss_cheia ?? multiplier) - 1);
+    const bossAttack = time.dano * (1 + time.dano_com_frenesi * frenzy) *
+      Math.min(N.arvore.teto_de_velocidade, Math.max(bossSpeed, time.velocidade * bossSpeed));
+    const bossSeconds = hp * bossFactors[0] / bossAttack;
+    const ordinaryWaves = 2 * (N.ondas.hordas?.por_metade ?? N.ondas.ondas_ate_o_boss - 1);
+    const walk = N.ondas.andar_entre_ondas_s / (walkSpeed * Math.min(time.andar, N.arvore.teto_de_andar ?? Infinity));
+    const champion = N.ondas.hordas?.campeao;
+    const championSeconds = champion ? bossSeconds * champion.vida_do_boss_x : 0;
+    const walkSeconds = (ordinaryWaves + 1 + Number(!!champion)) * walk;
+    const combatSeconds = ordinaryWaves * waveSeconds + championSeconds + bossSeconds;
+    // Estimate the largest loss during a cooldown and the accumulated loss
+    // over a clear with the normal Fury cycle. Walks recover life up to its cap.
+    const recovery = N.heroi.cura_fora_da_luta_por_s * time.cura_fora * time.vida * walk;
+    const championLoss = champion ? (incoming * bossFactors[1] * champion.dano_do_boss_x - time.cura) * championSeconds : 0;
+    const bossLoss = (incoming * bossFactors[1] - time.cura) * bossSeconds;
+    const window = furyShare ? cooldown : combatSeconds + walkSeconds;
+    const wavesInWindow = Math.min(ordinaryWaves, Math.ceil(window / (waveSeconds + walk)));
+    const wavePeak = Math.min(peakLoss, Math.max(0, incoming * visible - time.cura) * window);
+    const waveRisk = wavePeak + Math.max(0, wavesInWindow - 1) * Math.max(0, waveLoss - recovery);
+    const bossRisk = Math.max(0, bossLoss) * Math.min(1, window / bossSeconds);
+    const championRisk = championSeconds ? Math.max(0, championLoss) * Math.min(1, window / championSeconds) : 0;
+    const accumulated = (ordinaryWaves - 1) * Math.max(0, waveLoss / furyBoost - recovery);
+    const beforeChampion = Math.max(0, accumulated + waveLoss / furyBoost - recovery);
+    const beforeBoss = Math.max(0, beforeChampion + championLoss / furyBoost - recovery);
+    const cycleRisk = Math.max(accumulated + peakLoss / furyBoost, beforeChampion + championLoss / furyBoost,
+      beforeBoss + bossLoss / furyBoost);
+    const cooldownRisk = Math.max(waveRisk, championRisk, bossRisk);
+    const exposure = Math.max(cooldownRisk, cycleRisk) / time.vida;
+    const rawLife = time.vida - (reference ? cooldownRisk : Math.max(cooldownRisk, cycleRisk));
+    const minimumLife = reference && rawLife <= 0 ? null : rawLife;
+    const clearSeconds = (walkSeconds + combatSeconds / furyBoost) * (reference?.scale ?? 1);
+    const safe = Number.isFinite(clearSeconds) && clearSeconds > 0 && (reference
+      ? exposure <= reference.exposure * reference.riskFactor + 1e-9 &&
+        cooldownRisk <= reference.cooldownRisk * reference.riskFactor + 1e-9
+      : minimumLife > 0);
+    return { clearSeconds, cooldownSeconds: (walkSeconds + combatSeconds) * (reference?.scale ?? 1), minimumLife, combatSeconds, walkSeconds,
+      exposure, cooldownRisk, safe };
+  }
   function clearTime(time) {
     const { dura_s: duration, espera_total_s: cycle } = v.golpe || {};
     const fury = duration > 0 && cycle >= duration ? duration / cycle : 0;
@@ -169,7 +341,9 @@ export async function simulateSkills(game, motor, { build, automatic = false, va
     options.push(candidates);
   }
   const selected = [], sheets = [];
-  let best, tested = 0;
+  // Retain only the fastest distribution per risk interval for the manual slider.
+  const alternatives = hybrid && !automatic ? new Map() : null;
+  let best, tested = 0, nearest = null;
   async function compare(index, changes) {
     for (const candidate of options[index]) {
       selected[index] = candidate.target;
@@ -181,25 +355,66 @@ export async function simulateSkills(game, motor, { build, automatic = false, va
       }
       const time = motor.juntaOTime(N, sheets);
       const after = assess(time);
+      if (++tested % 4000 === 0) {
+        await new Promise(resolve => setTimeout(resolve, 0));
+        if (!valid()) return false;
+      }
+      if (alternatives && after.minimumLife > 0 && after.clearSeconds > 0 &&
+          Number.isFinite(after.clearSeconds) && Number.isFinite(after.exposure)) {
+        // With no projected loss, distinguish defensive choices by resistance.
+        const bucket = after.exposure === 0 ? -Math.floor(Math.log1p(after.resistance) * 100) :
+          Math.floor(after.exposure * 100);
+        const previous = alternatives.get(bucket);
+        if (!previous || after.clearSeconds < previous.after.clearSeconds)
+          alternatives.set(bucket, { after, targets: [...selected] });
+      }
+      if (hybrid && !after.safe) {
+        if (Number.isFinite(after.minimumLife) && (!nearest || after.minimumLife > nearest.minimumLife)) nearest = after;
+        continue;
+      }
       const value = score(after);
       if (!Number.isFinite(value)) throw new Error('Rendimento da party indisponível.');
       const conditional = !frenzy && build.endsWith('damage') ? (time.dano_com_frenesi ?? 0) : 0;
       const tolerance = 1e-10 * Math.max(1, Math.abs(value));
       const tied = best && Math.abs(value - best.value) <= tolerance;
-      const damage = build === 'hunt-damage' ? after.dps : 0;
+      const damage = hybrid ? -after.cooldownSeconds : build === 'hunt-damage' ? after.dps : 0;
       if (!best || value > best.value + tolerance ||
           (tied && (conditional < best.conditional ||
             (conditional === best.conditional && (damage > best.damage ||
               (damage === best.damage && total < best.changes))))))
         best = { value, after, conditional, damage, changes: total, targets: [...selected] };
-      if (++tested % 4000 === 0) {
-        await new Promise(resolve => setTimeout(resolve, 0));
-        if (!valid()) return false;
-      }
     }
   }
   if (await compare(0, 0) === false) return null;
+  if (!best) return { build, lineup, tested, referencePhase: huntReference, perEpisode: N.fases.por_regiao,
+    unavailable: true, cooldown, minimumLife: nearest?.minimumLife };
   const heroes = lineup.map((hero, index) => include(hero, best.targets[index]));
+  let levels;
+  if (alternatives) {
+    const ordered = [...alternatives.values()].sort((a, b) => a.after.exposure - b.after.exposure);
+    const defensive = [], offensive = [];
+    for (const candidate of ordered) {
+      const { exposure, clearSeconds, cooldownRisk } = candidate.after;
+      const moreDefensive = exposure < best.after.exposure ||
+        (exposure === 0 && best.after.exposure === 0 && candidate.after.resistance > best.after.resistance);
+      if (moreDefensive && cooldownRisk <= best.after.cooldownRisk &&
+          clearSeconds > best.after.clearSeconds && candidate.after.safe) {
+        if (!defensive.length || clearSeconds < defensive.at(-1).after.clearSeconds) defensive.push(candidate);
+      } else if (exposure > best.after.exposure && clearSeconds < best.after.clearSeconds &&
+          (!offensive.length || clearSeconds < offensive.at(-1).after.clearSeconds)) {
+        offensive.push(candidate);
+      }
+    }
+    // Preserve the calibrated result at zero and space the remaining choices evenly.
+    levels = [{ level: 0, after: best.after, targets: best.targets }];
+    for (const [direction, choices] of [[-1, defensive.reverse()], [1, offensive]]) {
+      const count = Math.min(5, choices.length);
+      for (let step = 1; step <= count; step++) {
+        const index = Math.ceil(step * choices.length / count) - 1;
+        levels.push({ level: direction * step, ...choices[index] });
+      }
+    }
+  }
   for (const { hero, target } of heroes) state.herois[hero].nos = target;
   // Compare one substitution at a time, retaining the other optimized trees.
   let suggestion = null;
@@ -210,6 +425,7 @@ export async function simulateSkills(game, motor, { build, automatic = false, va
       for (const target of trees[incoming].choices) {
         state.herois[incoming].nos = target;
         const after = assess(motor.timeDe(N, state));
+        if (hybrid && !after.safe) continue;
         const value = score(after);
         if (value > (suggestion?.value ?? best.value) * (1 + 1e-10))
           suggestion = { incoming, outgoing, slot, after, value, improvement: value / best.value - 1,
@@ -220,7 +436,12 @@ export async function simulateSkills(game, motor, { build, automatic = false, va
     }
   }
   return { build, lineup, heroes, before, after: best.after, tested, suggestion, signature, bench,
-    phase, referencePhase: huntReference, perEpisode: N.fases.por_regiao };
+    phase, referencePhase: huntReference, perEpisode: N.fases.por_regiao, ...(hybrid && { cooldown }),
+    ...(levels && { levels }),
+    ...(reference && { calibration: { seconds: reference.seconds, source: reference.source,
+      combat: reference.combat, riskFactor: reference.riskFactor,
+      skills: referenceSkills, ...((referenceSource === 'recorded-build' || referenceSource === 'live-combat') &&
+        { legacy: referenceSource === 'live-combat' ? snapshot.legacy : recordedBuild.legacy }) } }) };
 }
 
 export async function skillsBridge(nickname, request) {
@@ -303,6 +524,7 @@ async function applySkillPlan(game, request, connected) {
 }
 
 export const skillHelpers = `const spendingSnapshot = ${spendingSnapshot};
+  const clearBuildSnapshot = ${clearBuildSnapshot};
   const spendingResult = ${spendingResult};
   const skillBuilds = ${JSON.stringify(skillBuilds)};
   const sustain = ${JSON.stringify(sustain)};

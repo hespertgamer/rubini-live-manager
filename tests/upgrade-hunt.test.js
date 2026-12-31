@@ -20,6 +20,7 @@ function fixture(slot = 0) {
     N: { fases: { por_regiao: 10 } },
     e: { fase: phase, luta: fight, bolsa: bag, herois: { Sorcerer: { equip: equipped } }, bags_sem_melhora: 17 },
     v: { fase: phase, bolsa: bag, em_campo: ['Sorcerer'],
+      legacy: { montagens: [0, 1, 2].map(n => ({ n, pode: true, em_uso: true })) },
       herois: { Sorcerer: { equip: equipmentView } },
       bags: { fila: [{ id: 6, melhora: true, fase: 78 }], melhora_garantida: guarantee } },
     cmd(command) {
@@ -52,6 +53,49 @@ function fixture(slot = 0) {
   };
   return { game, food, target, strongest, phase, guarantee, commands, settings, sync, tick, drop, ri, context, boss };
 }
+
+test('salvar novamente revalida o ID da peça travada sem desativar a hunt', () => {
+  const f = fixture();
+  f.settings.upgrade.saveRevision = 'primeiro';
+  f.sync(); f.tick(); f.tick();
+  const watcher = f.context.window.__rubiniUpgrade;
+  f.game.e.herois.Sorcerer.equip[0] = { ...f.food, id: 101 };
+  assert.match(f.sync().upgradeStatus, /Os itens travados mudaram/);
+  f.settings.upgrade.saveRevision = 'segundo';
+  assert.doesNotMatch(f.sync().upgradeStatus, /Os itens travados mudaram/);
+  assert.equal(f.context.window.__rubiniUpgrade, watcher);
+  assert.equal(watcher.upgradeCycle.pair.foodId, 101);
+});
+
+test('volta ao farm após a bag no destino mesmo sem marcador de melhoria ou com venda automática', () => {
+  for (const sold of [false, true]) {
+    const f = fixture();
+    f.sync(); f.tick(); f.tick();
+    f.guarantee.faltam = 1;
+    f.tick(); f.tick(); f.tick();
+    assert.equal(f.phase.atual, 78);
+    const bag = { id: 91, fase: 78, melhora: false };
+    f.ri.ouvintesDeEvento.forEach(listener => listener({ tipo: 'bag', bag, destino: sold ? 'vendida' : 'fila' }, false, f.game));
+    f.guarantee.faltam = 19;
+    f.tick(); f.tick(); f.tick();
+    assert.equal(f.phase.atual, 65);
+    assert.equal(f.game.e.herois.Sorcerer.equip[0], f.food);
+  }
+});
+
+test('retorna após zerar o contador mesmo quando a peça travada desaparece', () => {
+  const f = fixture();
+  f.sync(); f.tick(); f.tick();
+  f.guarantee.faltam = 1;
+  f.tick(); f.tick(); f.tick();
+  assert.equal(f.phase.atual, 78);
+  f.game.e.bags_sem_melhora = 0;
+  f.guarantee.faltam = 19;
+  const bag = f.game.e.bolsa;
+  bag.splice(bag.findIndex(item => item.id === f.food.id), 1);
+  f.tick();
+  assert.equal(f.phase.atual, 65);
+});
 
 test('seleciona a peça mais forte que preserva a garantia e restaura o set', () => {
   const f = fixture();
@@ -133,7 +177,7 @@ test('troca na última bag e repete a rota após uma melhoria nova na fase mais 
   assert.match(f.sync().upgradeStatus, /8-8.*Cobra Wand.*próxima bag/);
   assert.equal(f.game.e.herois.Sorcerer.equip[0], f.target);
   f.phase.maxima = 79;
-  f.drop({ id: 7, fase: 78 });
+  f.drop({ id: 7, fase: 78, comprada: true });
   f.drop({ id: 8, fase: 65, melhora: true });
   f.tick();
   assert.equal(f.phase.atual, 78);
@@ -547,6 +591,14 @@ test('farm por gold reavalia a cada minuto e prioriza a última fase liberada na
   f.tick();
   assert.equal(f.phase.atual, 73);
   assert.equal(f.game.e.herois.Sorcerer.equip[0], f.food);
+  const cycle = f.context.window.__rubiniUpgrade.upgradeCycle;
+  // A stale return destination must not send the character back to the old gold phase.
+  cycle.returning = true;
+  cycle.returnPhase = 71;
+  cycle.returnSince = clock - 10000;
+  for (let n = 0; n < 10; n++) f.tick();
+  assert.equal(f.phase.atual, 73);
+  assert.equal(cycle.returnPhase, 73);
 });
 
 test('a melhoria distribui habilidades de farm, defesa e farm sem trocar a formação', async () => {
@@ -759,6 +811,62 @@ function farmFixture(mode) {
   };
   return f;
 }
+
+test('farm puro usa Hunt Dano, aguarda todas as bênçãos e renova quatro horas após vitória com Sustain', async () => {
+  for (const mode of ['exp', 'gold']) {
+    const f = farmFixture(mode);
+    const { e, v } = f.game;
+    const blessings = [['owl', 'xp'], ['clover', 'sorte']];
+    Object.assign(f.settings.upgrade, { prepareFarm: true, renewBlessings: true, clearPhase: 'won', blessings });
+    e.conta = { moedas: 1000 };
+    e.bencaos = { xp: 0, sorte: 0, po: 1 };
+    v.bencaos = { aberta: true, dura_s: 3600, teto_s: 14400,
+      lista: ['xp', 'sorte', 'po'].map(id => ({ id, pode: true, resta_s: e.bencaos[id], preco: 100 })) };
+    const montages = v.legacy.montagens;
+    montages.forEach(m => { m.em_uso = m.n === 2; });
+    const cmd = f.game.cmd;
+    f.game.cmd = function (step) {
+      if (step.tipo === 'usar_montagem') {
+        montages.forEach(m => { m.em_uso = m.n === step.n; });
+        return { ok: true, eventos: [{ tipo: 'montagem_em_uso', n: step.n }] };
+      }
+      if (step.tipo !== 'comprar_bencao') return cmd.call(this, step);
+      f.commands.push(step);
+      e.conta.moedas -= 100;
+      v.bencaos.lista.find(item => item.id === step.id).resta_s = e.bencaos[step.id] += 3600;
+      return { ok: true };
+    };
+    const combat = () => vm.runInNewContext(gameWatcherExpression({
+        nickname: 'conta', blessings, renewBlessings: true, farmOnly: true, clearPhase: 'won'
+    }), f.context);
+    const advance = async () => {
+      for (let n = 0; n < 20; n++) {
+        f.tick();
+        combat();
+        await new Promise(setImmediate);
+      }
+    };
+    f.sync();
+    await advance();
+    const farmMontage = mode === 'exp' ? 0 : 1;
+    assert.equal(montages[farmMontage].em_uso, true);
+    assert.equal(f.phase.atual, 77);
+    assert.equal(e.herois.Knight.nos.furia, 1);
+    e.bencaos.po = v.bencaos.lista[2].resta_s = 0;
+    await advance();
+    assert.equal(f.phase.atual, 137);
+    assert.equal(montages[2].em_uso, true);
+    assert.equal(e.herois.Knight.nos.furia, 0);
+    assert.equal(e.conta.moedas, 1000);
+    f.event({ tipo: 'fase_vencida', fase: 137 });
+    await advance();
+    assert.deepEqual(e.bencaos, { xp: 14400, sorte: 14400, po: 0 });
+    assert.equal(e.conta.moedas, 200);
+    assert.equal(f.phase.atual, 77);
+    assert.equal(montages[farmMontage].em_uso, true);
+    assert.equal(e.herois.Knight.nos.furia, 1);
+  }
+});
 
 test('XP e Gold usam Sustain na fase máxima e restauram Hunt Dano antes de voltar', async () => {
   for (const mode of ['gold', 'exp']) {
@@ -1021,4 +1129,177 @@ test('uma derrota na fase mais alta restaura Hunt Dano sem gastar', async () => 
   assert.equal(f.game.e.herois.Knight.nos.furia, 1);
   assert.equal(f.commands.some(c => c.tipo === 'comprar_bencao'), false);
   assert.equal(f.sync().upgradeStatus.active, false);
+});
+
+test('farm puro não compra bênção em clear alheio à renovação', async () => {
+  const f = farmFixture('exp');
+  const { e, v } = f.game;
+  const blessings = [['owl', 'xp']];
+  e.conta = { moedas: 1000 };
+  e.bencaos = { xp: 10800, sorte: 0, po: 0 };
+  v.bencaos = { aberta: true, dura_s: 3600, teto_s: 14400,
+    lista: ['xp', 'sorte', 'po'].map(id => ({ id, pode: true, resta_s: e.bencaos[id], preco: 100 })) };
+  const combat = () => vm.runInNewContext(gameWatcherExpression({
+    nickname: 'conta', blessings, farmOnly: true, renewBlessings: false, clearPhase: 'won'
+  }), f.context);
+  combat();
+  f.phase.atual = 138;
+  f.game.e.herois.Knight.nos = { muralha: 8, lamina: 6, furia: 0 };
+  f.event({ tipo: 'fase_vencida', fase: 138 });
+  for (let i = 0; i < 5; i++) { combat(); await new Promise(setImmediate); }
+  assert.equal(f.commands.some(c => c.tipo === 'comprar_bencao'), false);
+});
+
+test('renovação aguarda os três timers e cancela a saída se um voltar a ficar ativo', async () => {
+  const f = farmFixture('exp');
+  const { e, v } = f.game;
+  const blessings = [['owl', 'xp']];
+  Object.assign(f.settings.upgrade, { prepareFarm: true, renewBlessings: true, clearPhase: 'won', blessings });
+  e.conta = { moedas: 1000 };
+  e.bencaos = { xp: 0, sorte: 1, po: 0 };
+  v.bencaos = { aberta: true, dura_s: 3600, teto_s: 14400,
+    lista: ['xp', 'sorte', 'po'].map(id => ({ id, pode: true, resta_s: e.bencaos[id], preco: 100 })) };
+  f.sync();
+  for (let i = 0; i < 15; i++) { f.tick(); await new Promise(setImmediate); }
+  assert.equal(f.commands.some(c => c.tipo === 'ir_para_fase'), false);
+  e.bencaos.sorte = v.bencaos.lista[1].resta_s = 0;
+  f.tick();
+  e.bencaos.po = v.bencaos.lista[2].resta_s = 10;
+  for (let i = 0; i < 15; i++) { f.tick(); await new Promise(setImmediate); }
+  assert.equal(f.commands.some(c => c.tipo === 'ir_para_fase' && c.fase === 137), false);
+  assert.equal(f.commands.some(c => c.tipo === 'comprar_bencao'), false);
+  assert.equal(f.phase.atual, 77);
+});
+
+test('bênção ativada durante o clear impede a compra e devolve ao farm', async () => {
+  const f = farmFixture('gold');
+  const { e, v } = f.game;
+  const blessings = [['owl', 'xp']];
+  Object.assign(f.settings.upgrade, { prepareFarm: true, renewBlessings: true, clearPhase: 'won', blessings });
+  e.conta = { moedas: 1000 };
+  e.bencaos = { xp: 0, sorte: 0, po: 0 };
+  v.bencaos = { aberta: true, dura_s: 3600, teto_s: 14400,
+    lista: ['xp', 'sorte', 'po'].map(id => ({ id, pode: true, resta_s: 0, preco: 100 })) };
+  const combat = () => vm.runInNewContext(gameWatcherExpression({
+    nickname: 'conta', blessings, renewBlessings: true, farmOnly: true, clearPhase: 'won'
+  }), f.context);
+  f.sync();
+  for (let i = 0; i < 20; i++) { f.tick(); combat(); await new Promise(setImmediate); }
+  assert.equal(f.phase.atual, 137);
+  e.bencaos.sorte = v.bencaos.lista[1].resta_s = 120;
+  f.event({ tipo: 'fase_vencida', fase: 137 });
+  for (let i = 0; i < 20; i++) { f.tick(); combat(); await new Promise(setImmediate); }
+  assert.equal(f.commands.some(c => c.tipo === 'comprar_bencao'), false);
+  assert.equal(f.phase.atual, 77);
+  assert.equal(e.conta.moedas, 1000);
+});
+
+test('volta ao farm após o clear mesmo sem confirmação da compra', async () => {
+  for (const stalled of [false, true]) {
+    const f = farmFixture('exp');
+    const { e, v } = f.game;
+    Object.assign(f.settings.upgrade, { prepareFarm: true, renewBlessings: true,
+      clearPhase: 'won', blessings: [['owl', 'xp']] });
+    e.conta = { moedas: 1000 };
+    e.bencaos = { xp: 0, sorte: 0, po: 0 };
+    v.bencaos = { aberta: true, dura_s: 3600, teto_s: 14400,
+      lista: ['xp', 'sorte', 'po'].map(id => ({ id, pode: true, resta_s: 0, preco: 100 })) };
+    f.sync();
+    for (let i = 0; i < 20; i++) { f.tick(); await new Promise(setImmediate); }
+    assert.equal(f.phase.atual, 137);
+    f.event({ tipo: 'fase_vencida', fase: 137 });
+    const cycle = f.context.window.__rubiniUpgrade.upgradeCycle;
+    assert.equal(cycle.cleared, true);
+    cycle.clearedAt = Date.now() - 31000;
+    if (stalled) f.context.window.__rubiniGame = { confirmation: { game: f.game },
+      spending: { renewal: cycle.renewal } };
+    for (let i = 0; i < 20; i++) { f.tick(); await new Promise(setImmediate); }
+    assert.equal(f.phase.atual, 77);
+    assert.equal(f.commands.some(c => c.tipo === 'comprar_bencao'), false);
+    assert.equal(cycle.renewal, null);
+  }
+});
+
+test('falha no comando de retorno é recuperada sem reativar a hunt', async () => {
+  const f = farmFixture('gold');
+  const { e, v } = f.game;
+  Object.assign(f.settings.upgrade, { prepareFarm: true, renewBlessings: true,
+    clearPhase: 'won', blessings: [['owl', 'xp']] });
+  e.conta = { moedas: 1000 };
+  e.bencaos = { xp: 0, sorte: 0, po: 0 };
+  v.bencaos = { aberta: true, dura_s: 3600, teto_s: 14400,
+    lista: ['xp', 'sorte', 'po'].map(id => ({ id, pode: true, resta_s: 0, preco: 100 })) };
+  f.sync();
+  for (let i = 0; i < 20; i++) { f.tick(); await new Promise(setImmediate); }
+  assert.equal(f.phase.atual, 137);
+  f.event({ tipo: 'fase_vencida', fase: 137 });
+  const cycle = f.context.window.__rubiniUpgrade.upgradeCycle;
+  cycle.renewal.done = true;
+  const command = f.game.cmd;
+  let refused = false;
+  f.game.cmd = step => {
+    if (step.tipo === 'ir_para_fase' && step.fase === 77 && !refused) {
+      refused = true;
+      return { ok: false, motivo: 'Tente novamente' };
+    }
+    return command.call(f.game, step);
+  };
+  for (let i = 0; i < 20; i++) { f.tick(); await new Promise(setImmediate); }
+  assert.equal(refused, true);
+  assert.equal(cycle.error, undefined);
+  cycle.returnRetryAt = 0;
+  for (let i = 0; i < 20; i++) { f.tick(); await new Promise(setImmediate); }
+  assert.equal(f.phase.atual, 77);
+  assert.equal(e.herois.Knight.nos.furia, 1);
+});
+
+test('XP compra quatro vezes na última fase vencida e só depois retorna ao mapa original', async () => {
+  const f = farmFixture('exp');
+  const { e, v } = f.game;
+  const blessings = [['owl', 'xp']];
+  Object.assign(f.settings.upgrade, { prepareFarm: true, renewBlessings: true, clearPhase: 'won', blessings });
+  e.conta = { moedas: 1000 };
+  e.bencaos = { xp: 1, sorte: 0, po: 0 };
+  v.bencaos = { aberta: true, dura_s: 3600, teto_s: 14400,
+    lista: ['xp', 'sorte', 'po'].map(id => ({ id, pode: true, resta_s: e.bencaos[id], preco: 100 })) };
+  const montages = v.legacy.montagens;
+  montages.forEach(m => { m.em_uso = m.n === 0; });
+  const command = f.game.cmd;
+  const purchases = [];
+  f.game.cmd = step => {
+    if (step.tipo === 'usar_montagem') {
+      montages.forEach(m => { m.em_uso = m.n === step.n; });
+      return { ok: true, eventos: [{ tipo: 'montagem_em_uso', n: step.n }] };
+    }
+    if (step.tipo === 'comprar_bencao') {
+      purchases.push({ phase: f.phase.atual, sustain: e.herois.Knight.nos.muralha === 8,
+        montage: montages.find(m => m.em_uso)?.n });
+      e.conta.moedas -= 100;
+      v.bencaos.lista.find(item => item.id === step.id).resta_s = e.bencaos[step.id] += 3600;
+      return { ok: true };
+    }
+    return command.call(f.game, step);
+  };
+  const combat = () => vm.runInNewContext(gameWatcherExpression({
+    nickname: 'conta', blessings, renewBlessings: true, farmOnly: true, clearPhase: 'won'
+  }), f.context);
+  const advance = async () => {
+    for (let i = 0; i < 25; i++) { f.tick(); combat(); await new Promise(setImmediate); }
+  };
+  f.sync();
+  await advance();
+  assert.equal(f.phase.atual, 77);
+  assert.equal(purchases.length, 0);
+  e.bencaos.xp = v.bencaos.lista[0].resta_s = 0;
+  await advance();
+  assert.equal(f.phase.atual, 137);
+  assert.equal(purchases.length, 0);
+  f.event({ tipo: 'fase_vencida', fase: 137, primeira_vez: false });
+  await advance();
+  assert.deepEqual(purchases, Array.from({ length: 4 }, () => ({ phase: 137, sustain: true, montage: 2 })));
+  assert.equal(e.bencaos.xp, 14400);
+  assert.equal(e.conta.moedas, 600);
+  assert.equal(f.phase.atual, 77);
+  assert.equal(montages[0].em_uso, true);
+  assert.equal(e.herois.Knight.nos.furia, 1);
 });

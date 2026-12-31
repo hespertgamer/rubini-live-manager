@@ -4,6 +4,7 @@ import { bestiaryExpression } from './bestiary-bridge.js';
 import { evaluatePage } from './chrome.js';
 import { HUNT_INTERVAL_MS } from './hunt-rates.js';
 import { chestHuntExpression } from './chest-hunt.js';
+import { legacyMontageFor, montageExpression } from './legacy-montage.js';
 
 export { HUNT_INTERVAL_MS };
 
@@ -67,6 +68,15 @@ export class HuntMonitor {
       const sameBoosts = !projection || (previous?.berserk === projection.berserk &&
         previous?.furyDuration === projection.fury?.duration && previous?.furyCooldown === projection.fury?.cooldown);
       if (previous?.nickname === nickname && previous.nextAt > this.now() && sameBoosts) return;
+      const montage = legacyMontageFor(null, mode);
+      if (montage != null && state.identity?.legacy && state.identity.legacy.montage !== montage) {
+        const switched = await this.evaluate(page, montageExpression(nickname, montage, account.legacyMontages),
+          { awaitPromise: true, timeout: 15000 });
+        if (!switched?.ok) {
+          state.hunt = { mode, status: switched?.reason || 'Montagem do Legacy indisponível.' };
+          return;
+        }
+      }
       const result = await this.evaluate(page, bestiaryExpression('hunt', { nickname, mode }),
         { awaitPromise: true, timeout: 15000 });
       if (!result?.ok) {

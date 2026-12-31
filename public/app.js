@@ -611,7 +611,9 @@ function huntIndicator() {
       const minutes = Math.ceil(blessing.seconds / 60);
       const remaining = minutes > 0 ? Math.floor(minutes / 60) + 'h ' + minutes % 60 + 'min' : 'Inativa';
       const enabled = a[key + 'Enabled'];
+      const renew = ['exp', 'gold'].includes(a.huntMode) && !a.farmImprovement;
       const status = !enabled ? 'Compra automática desativada'
+        : renew ? 'Renovação de 4h após o fim das bênçãos e vitória com Sustain na fase mais alta vencida'
         : 'Compra após clear com Sustain na fase mais alta ' + (a.clearPhase === 'won' ? 'vencida' : 'liberada');
       return (key === 'owl' ? 'Bênção da ' : 'Bênção do ') + name + ' · ' + remaining + ' · ' + status;
     }));
@@ -680,7 +682,7 @@ function farmImprovementSetting(account) {
       return write;
     };
   }
-  card.append(choices, el('p', 'Em XP e Gold, quando faltar uma bag para a melhoria, o manager vai à fase escolhida com Sustain e volta ao farm com Hunt Dano após a queda. O clear com Sustain nessa fase libera as bênçãos e o Auto tier ativados, mesmo com a Hunt desligada. Ao desmarcar, a busca da bag para e a última escolha continua valendo para os gastos.'));
+  card.append(choices, el('p', 'Marque uma fase para buscar a bag de melhoria com Sustain. Com as duas opções desmarcadas, o farm usa Hunt Dano e aguarda todas as bênçãos expirarem. Após vencer a fase mais alta já concluída com Sustain, o manager compra 4h de cada bênção habilitada e retoma o farm.'));
   return card;
 }
 
@@ -916,7 +918,7 @@ const historyFilter = document.querySelector('#history-filter');
 const historyPhase = document.querySelector('#history-phase');
 const historyEntries = document.querySelector('#history-entries');
 const actionLabels = {
-  legacy: 'Legacy Board', skills: 'Habilidades',
+  legacy: 'Legacy Board', skills: 'Build de habilidades', phase_change: 'Troca de fase',
   raid: 'Entrada na raid', fury: 'Fury', tier: 'Auto tier', event: 'Coleta de evento', stream_chest: 'Stream Chest', live_word: 'Palavra da live', recovery: 'Reconexão',
   bestiary_lock: 'Bloqueio do avanço automático', bestiary_phase: 'Troca de fase do bestiário',
   hunt_exp: 'Hunt por EXP', hunt_gold: 'Hunt por Gold', hunt_bag: 'Hunt por Bag',
@@ -942,12 +944,21 @@ function phaseDuration(seconds) {
 const terminalOutput = document.querySelector('#terminal-output');
 const terminalFollow = document.querySelector('#terminal-follow');
 const terminalPanel = document.querySelector('.terminal');
-let terminalSignature = '', terminalBusy = false;
+let terminalSignature = '', terminalBusy = false, terminalPending = false;
 function scrollTerminalToEnd() {
   if (terminalFollow.checked) terminalOutput.scrollTop = terminalOutput.scrollHeight;
 }
 function actionDetails(row) {
   const d = row.details || {}, parts = [];
+  const buildLabels = { sustain: 'Sustain', 'hunt-hybrid': 'Personalizar por fase', 'hunt-damage': 'Hunt Dano', 'hunt-defense': 'Hunt Defesa',
+    'boss-damage': 'Boss Dano', 'boss-defense': 'Boss Defesa' };
+  if (d.build) parts.push(buildLabels[d.build] || d.build);
+  if (row.action === 'settings' && d.values) {
+    const v = d.values;
+    if (v.huntMode != null) parts.push('Hunt · ' + (huntLabels[v.huntMode] || (v.huntMode === 'off' ? 'Desativada' : v.huntMode)));
+    if (v.farmImprovement != null) parts.push('Farm de melhoria · ' + (v.farmImprovement ? 'Ativado' : 'Desativado'));
+    if (v.clearPhase != null) parts.push('Fase · ' + (v.clearPhase === 'won' ? 'Mais alta vencida' : 'Mais alta liberada'));
+  }
   if (row.action === 'legendary_drop') {
     if (d.phase != null) parts.push(phaseLabel(d.phase, d.perEpisode));
     if (d.monster != null) parts.push('Monstro · ' + d.monster);
@@ -998,7 +1009,8 @@ function actionDetails(row) {
   if (d.seconds != null) parts.push(Math.ceil(d.seconds / 60) + ' min restantes');
   if (d.type) parts.push(d.type);
   if (d.method) parts.push(d.method);
-  if (d.fields?.length) parts.push(d.fields.join(', '));
+  const fields = d.fields?.filter(key => !d.values || !(key in d.values));
+  if (fields?.length) parts.push(fields.join(', '));
   if (d.reason) parts.push(d.reason);
   return parts;
 }
@@ -1014,7 +1026,7 @@ function terminalLine(row) {
     (parts.length ? ' · ' + parts.join(' · ') : '');
 }
 async function refreshTerminal() {
-  if (terminalBusy) return;
+  if (terminalBusy) { terminalPending = true; return; }
   terminalBusy = true;
   try {
     const rows = await api('history/live');
@@ -1042,7 +1054,13 @@ async function refreshTerminal() {
   } catch (error) {
     terminalSignature = '';
     terminalOutput.replaceChildren(el('p', 'Falha ao carregar o terminal · ' + error.message));
-  } finally { terminalBusy = false; }
+  } finally {
+    terminalBusy = false;
+    if (terminalPending) {
+      terminalPending = false;
+      void refreshTerminal();
+    }
+  }
 }
 terminalOutput.onscroll = () => {
   if (!terminalOutput.clientHeight) return;
@@ -1573,6 +1591,13 @@ setInterval(() => void refresh().catch(showError), 3000);
 setInterval(() => {
   if (activeTab === 'hunt' && currentAccount) liveBindings.forEach(update => update(currentAccount));
 }, 1000);
+let historyRefreshTimer;
+window.rubiniManager.onHistoryChanged?.(() => {
+  void refreshTerminal();
+  if (historyDialog.open) void refreshHistory();
+  clearTimeout(historyRefreshTimer);
+  historyRefreshTimer = setTimeout(() => void refresh().catch(showError), 250);
+});
 setInterval(() => void refreshHistory(), 3000);
 void refreshTerminal();
 setInterval(() => void refreshTerminal(), 3000);

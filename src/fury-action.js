@@ -1,6 +1,6 @@
 import { inspectTier, submitTier, tierAttemptKey, tierResource } from './tier.js';
 import { spendingSnapshot, spendingResult } from './spending.js';
-import { buyAfterClear, buyBlessing, canBuyBlessing, hasSustain } from './owl.js';
+import { allBlessingsExpired, buyAfterClear, buyBlessing, canBuyBlessing, hasSustain } from './owl.js';
 import { sustain } from './skills.js';
 import { protectionHelpers } from './inventory-protection.js';
 
@@ -95,6 +95,10 @@ export function watchGame(settings) {
   watcher.raidResults ??= [];
   watcher.purchases ??= [];
   watcher.blessings = settings.blessings || [];
+  if (watcher.renewBlessings !== settings.renewBlessings || watcher.farmOnly !== (settings.farmOnly === true))
+    watcher.spending = null;
+  watcher.farmOnly = settings.farmOnly === true;
+  watcher.renewBlessings = settings.renewBlessings;
   watcher.inventoryRules = settings.inventoryRules;
   watcher.bagPowerLimit = settings.bagPowerLimit;
   const clearPhase = settings.clearPhase ?? 'latest';
@@ -127,7 +131,7 @@ function readGameSnapshot(nickname) {
   return { frame, game, motor: win.MotorRubiniIdle, view: game.v, state: game.e };
 }
 
-function checkRaid(watcher, { frame, view }) {
+function checkRaid(watcher, { frame, view, game }) {
   if (!watcher.raidEnabled) return;
   const raid = view?.raid?.aberta;
   const id = raid?.id ?? raid?.servidor;
@@ -136,7 +140,10 @@ function checkRaid(watcher, { frame, view }) {
     attempt.pending = false;
     const confirmed = !!raid && id === attempt.id && raid.entrou === true;
     watcher.raidStatus = confirmed ? 'Entrada confirmada pelo jogo.' : 'Raid encerrada sem confirmação.';
-    watcher.raidResults.push({ id: attempt.id, confirmed });
+    const history = window.__rubiniClearHistory;
+    const logged = history?.game === game && history.recordAction?.('raid',
+      confirmed ? 'confirmada' : 'sem confirmação', { raid: attempt.id });
+    watcher.raidResults.push({ id: attempt.id, confirmed, logged: logged === true });
   }
   if (!raid) {
     watcher.raidAttempt = null;
@@ -181,11 +188,17 @@ function checkFury(watcher, { frame, game, view }) {
   watcher.pending = true;
   watcher.spent = true;
   const at = new Date().toISOString();
+  const record = result => {
+    const history = window.__rubiniClearHistory;
+    const logged = history?.game === game && history.recordAction?.('fury', result.ok ? 'ok' : 'incerto',
+      result.ok ? {} : { reason: result.reason });
+    watcher.results.push({ ...result, at, logged: logged === true });
+  };
   activateFury(watcher.mode, game).then(result => {
-    watcher.results.push({ ...result, at });
+    record(result);
     watcher.status = result.ok ? 'Fury acionado' : result.reason || 'Fury recusada';
   }).catch(error => {
-    watcher.results.push({ at, reason: error.message });
+    record({ reason: error.message });
     watcher.status = 'Fury · ' + error.message;
   }).finally(() => { watcher.pending = false; });
 }
@@ -245,6 +258,10 @@ function confirmSpending(watcher, game) {
       reason: result.outcome === 'tier_falhou' ? 'Falha na forja confirmada' : 'Tier atualizado para ' +
         game.e.herois[candidate.hero].equip[candidate.slot].tier }
       : { reason: { owl: 'Coruja', clover: 'Trevo', mill: 'Moinho' }[pending.key], seconds: game.e.bencaos[id] });
+  if (pending.renewal) {
+    const counts = pending.renewal.counts;
+    counts[id] = (counts[id] || 0) + 1;
+  }
   watcher.confirmation = null;
   return true;
 }
@@ -273,7 +290,18 @@ function checkSpending(watcher, snapshot) {
       if (event.fase !== atual || (watcher.clearPhase === 'won'
         ? event.primeira_vez === true || event.fase !== target
         : event.fase !== target && !unlockedNext)) return;
-      watcher.spending = { game, phase: event.fase, finishedBlessings: new Set() };
+      const farm = window.__rubiniUpgrade?.upgradeCycle;
+      const renewal = watcher.renewBlessings && farm?.renewal;
+      // Pure XP/Gold farming must never fall through to ordinary clear purchases.
+      if (watcher.farmOnly && !watcher.renewBlessings) return;
+      if (watcher.renewBlessings && (!renewal || renewal.done || farm.game !== game || !farm.collecting ||
+          farm.returning || farm.phase !== event.fase)) return;
+      if (renewal && !allBlessingsExpired(game)) {
+        renewal.done = true;
+        renewal.failure = 'Renovação cancelada · Ainda há bênçãos ativas.';
+        return;
+      }
+      watcher.spending = { game, phase: event.fase, finishedBlessings: new Set(), renewal };
     };
     listeners.push(listener);
     watcher.clearObserver = { game, listeners, listener };
@@ -291,6 +319,24 @@ function checkSpending(watcher, snapshot) {
   const upgrade = window.__rubiniUpgrade;
   if (watcher.tierPending || watcher.purchasePending || watcher.inventoryBusy || upgrade?.skillPending ||
       upgrade?.upgradePending || view.fase?.atual !== cycle.phase) return;
+  if (cycle.renewal) {
+    const { counts, blessings } = cycle.renewal;
+    for (const [key, id] of blessings) {
+      if (counts[id] >= 4) continue;
+      if (!watcher.blessings.some(([, enabled]) => enabled === id) || cycle.finishedBlessings.has(key) ||
+          !canBuyBlessing(game, id)) {
+        watcher.tierStatus = 'Renovação interrompida em ' + id + ' · Confira o saldo e as bênçãos.';
+        cycle.renewal.done = true;
+        cycle.renewal.failure = watcher.tierStatus;
+        watcher.spending = null;
+        return;
+      }
+      return buyAfterClear(watcher, cycle, key, id, frame);
+    }
+    cycle.renewal.done = true;
+    watcher.spending = null;
+    return;
+  }
   for (const [key, id] of watcher.blessings) {
     if (!cycle.finishedBlessings.has(key)) return buyAfterClear(watcher, cycle, key, id, frame);
   }
@@ -350,7 +396,7 @@ function checkTier(watcher, { game, motor, state, frame }) {
 export const gameWatcherExpression = settings => {
   const helpers = [...protectionHelpers, spendingSnapshot, spendingResult, isBossOrRaidFight, furyFrame, activateFury, inspectTier, submitTier, tierAttemptKey, tierResource,
     readGameSnapshot, checkFury, checkTier, checkRaid, checkSpending, confirmSpending, stopSpending, clearDestination,
-    hasSustain, canBuyBlessing, buyBlessing, buyAfterClear];
+    hasSustain, allBlessingsExpired, canBuyBlessing, buyBlessing, buyAfterClear];
   return '(() => { const sustain = ' + JSON.stringify(sustain) + '; ' + helpers.map(fn => fn.toString()).join('\n') +
     '; return (' + watchGame.toString() + ')(' + JSON.stringify(settings) + '); })()';
 };

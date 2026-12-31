@@ -1,12 +1,18 @@
 import { randomUUID } from 'node:crypto';
 import { mkdir, readFile, appendFile, writeFile, rename } from 'node:fs/promises';
 import path from 'node:path';
+import { clearBuildSnapshot } from './clear-build.js';
 
 export const HISTORY_LIMIT = 5000;
 
 // Per-account JSONL files, with serialized writes and bounded retention.
 export class HistoryStore {
-  constructor(directory) { this.directory = directory; this.cache = new Map(); this.queues = new Map(); }
+  constructor(directory, onChange = () => {}) {
+    this.directory = directory;
+    this.onChange = onChange;
+    this.cache = new Map();
+    this.queues = new Map();
+  }
   file(id) {
     if (!/^[a-f0-9-]+$/.test(id)) throw new Error('Conta inválida.');
     return path.join(this.directory, id + '.jsonl');
@@ -43,6 +49,7 @@ export class HistoryStore {
         await appendFile(file, fresh.map(r => JSON.stringify(r)).join('\n') + '\n', 'utf8');
         rows.push(...fresh);
       }
+      this.onChange(id, fresh);
     });
     this.queues.set(id, operation);
     return operation;
@@ -68,12 +75,19 @@ export class HistoryStore {
     const rows = await this.load(id);
     return rows.slice(-Math.max(1, Math.min(500, limit)));
   }
+  async live(accounts) {
+    const batches = await Promise.all(accounts.map(async account => {
+      const entries = await this.recent(account.id, 120);
+      return entries.map(entry => ({ ...entry, account: account.displayName, accountId: account.id }));
+    }));
+    return batches.flat().sort((a, b) => String(a.at).localeCompare(String(b.at))).slice(-120);
+  }
   action(id, action, status = 'ok', details = {}) {
     return this.add(id, [{ id: randomUUID(), at: new Date().toISOString(), type: 'action', action, status, details }]);
   }
 }
 
-export function clearHistoryBridge(action, nickname, acknowledgement = null) {
+export function clearHistoryBridge(action, nickname, acknowledgement = null, binding = null, snapshot = clearBuildSnapshot) {
   if (location.origin !== 'https://rubini.live' || !/^\/jogos\/?$/.test(location.pathname)) return null;
   const session = window.SITE?.estadoDaSessao?.();
   if (!nickname || !session?.logado || typeof session.nick !== 'string' ||
@@ -86,32 +100,56 @@ export function clearHistoryBridge(action, nickname, acknowledgement = null) {
   if (!game?.N?.fases || !Array.isArray(ri.ouvintesDeEvento)) return null;
   const key = '__rubiniClearHistory';
   let observer = globalThis[key];
-  if (!observer || observer.game !== game || observer.version !== 7 ||
+  if (!observer || observer.game !== game || observer.version !== 11 ||
       (frame.contentWindow.SITE?.servidorDoJogo && typeof game.trocaOEstado === 'function' && !observer.detachSync)) {
     const previous = observer?.game === game ? observer : null;
     if (observer) {
       observer.detachSync?.();
       clearTimeout(observer.timer);
+      if (observer.combatTimer != null && typeof clearInterval === 'function') clearInterval(observer.combatTimer);
       const i = observer.listeners.indexOf(observer.listener);
       if (i >= 0) observer.listeners.splice(i, 1);
     }
-    observer = { version: 7, game, listeners: ri.ouvintesDeEvento,
+    observer = { version: 11, game, listeners: ri.ouvintesDeEvento,
       entries: previous?.entries || [], seq: previous?.seq || 0,
       pendingBags: previous?.pendingBags || new Map(),
       bagOrigins: previous?.bagOrigins || new Map(),
       legendaryBags: previous?.legendaryBags || new Set(),
       lastPeek: previous?.lastPeek || 0,
-      phase: game.e?.fase?.atual ?? null, started: null,
+      phase: previous?.phase ?? game.e?.fase?.atual ?? null, started: previous?.started ?? null,
       session: previous?.session || Date.now() + '-' + Math.random() };
-    observer.recordBalance = (action, status, details = {}) => {
-      const moedas = game.e?.conta?.moedas;
-      if (!Number.isFinite(moedas)) return;
-      const seq = ++observer.seq;
-      observer.entries.push({ id: observer.session + ':' + seq, seq, at: new Date().toISOString(),
-        type: 'action', action, status, details: { phase: game.e.fase?.atual,
-          perEpisode: game.N.fases.por_regiao, balance: { moedas }, ...details } });
-      if (observer.entries.length > 5000) observer.entries.shift();
+    // Sample actual party health across Fury and cooldown. Keep only aggregates.
+    observer.resetCombat = () => {
+      observer.combat = { phase: game.e?.fase?.atual, build: snapshot(game),
+        started: Date.now(), fury: { samples: 0, min: null }, cooldown: { samples: 0, min: null }, deaths: 0 };
     };
+    observer.sampleCombat = () => {
+      const combat = observer.combat, fight = game.e?.luta;
+      if (!combat || combat.phase !== game.e?.fase?.atual || !Number.isFinite(fight?.vida) ||
+          !(fight.vida_max > 0) || game.parado) return;
+      const fraction = Math.max(0, Math.min(1, fight.vida / fight.vida_max));
+      const bucket = game.v?.golpe?.ativo_s > 0 ? combat.fury : combat.cooldown;
+      bucket.samples++;
+      bucket.min = Math.min(bucket.min ?? 1, fraction);
+    };
+    observer.resetCombat();
+    if (typeof setInterval === 'function') observer.combatTimer = setInterval(observer.sampleCombat, 250);
+    const append = entry => {
+      observer.entries.push(entry);
+      if (observer.entries.length > 5000) observer.entries.shift();
+      if (observer.binding) {
+        try { globalThis[observer.binding]?.('history'); } catch { /* The next poll recovers the entry. */ }
+      }
+    };
+    observer.recordAction = (action, status, details = {}) => {
+      const moedas = game.e?.conta?.moedas;
+      const seq = ++observer.seq;
+      append({ id: observer.session + ':' + seq, seq, at: new Date().toISOString(),
+        type: 'action', action, status, details: { phase: game.e?.fase?.atual,
+          perEpisode: game.N.fases.por_regiao, ...(Number.isFinite(moedas) ? { balance: { moedas } } : {}), ...details } });
+      return true;
+    };
+    observer.recordBalance = observer.recordAction;
     // The server applies its state through trocaOEstado, including after queued commands.
     const original = game.trocaOEstado;
     if (typeof original === 'function' && frame.contentWindow.SITE?.servidorDoJogo) {
@@ -139,11 +177,11 @@ export function clearHistoryBridge(action, nickname, acknowledgement = null) {
         if (!Number.isFinite(power) && !Number.isSafeInteger(slots)) return [name];
         return [{ name, power, slots }];
       });
-      const append = entry => {
-        observer.entries.push(entry);
-        if (observer.entries.length > 5000) observer.entries.shift();
-      };
       if (event.tipo === 'bag' || event.tipo === 'bag_aberta') {
+        // Wake the manager for ordinary bags too, so the sidebar counter follows the game.
+        if (observer.binding) {
+          try { globalThis[observer.binding]?.('history'); } catch { /* The next poll recovers it. */ }
+        }
         const bag = event.bag;
         const queuedBag = bag?.id != null ? game.e?.bags?.find(entry => entry.id === bag.id) : null;
         const describe = value => typeof value === 'string' || typeof value === 'number'
@@ -197,7 +235,12 @@ export function clearHistoryBridge(action, nickname, acknowledgement = null) {
         }
       }
       if (event.tipo === 'fase_trocou' && Number.isSafeInteger(event.fase)) {
-        observer.phase = event.fase; observer.started = now; return;
+        observer.phase = event.fase; observer.started = now;
+        observer.runBuild = snapshot(game); observer.resetCombat(); return;
+      }
+      if (event.tipo === 'caiu' || event.tipo === 'fase_recomecou') {
+        if (event.tipo === 'caiu' && observer.combat) observer.combat.deaths++;
+        observer.started = null; observer.runBuild = null; return;
       }
       if (event.tipo === 'bag' && Number.isSafeInteger(event.bag?.fase)) {
         const bag = event.bag;
@@ -239,19 +282,26 @@ export function clearHistoryBridge(action, nickname, acknowledgement = null) {
       const phase = event.fase, per = game.N.fases.por_regiao, seq = ++observer.seq;
       const durationSeconds = observer.phase === phase && observer.started != null && now > observer.started
         ? Math.round((now - observer.started) / 100) / 10 : null;
-      observer.entries.push({ id: observer.session + ':' + seq, seq, at: new Date(now).toISOString(),
+      const endBuild = snapshot(game);
+      const build = durationSeconds && observer.runBuild && endBuild &&
+        JSON.stringify(observer.runBuild) === JSON.stringify(endBuild) ? endBuild : null;
+      const combat = build && observer.combat?.phase === phase &&
+        JSON.stringify(observer.combat.build) === JSON.stringify(build) ?
+        { fury: observer.combat.fury, cooldown: observer.combat.cooldown, deaths: observer.combat.deaths } : null;
+      append({ id: observer.session + ':' + seq, seq, at: new Date(now).toISOString(),
         type: 'clear', phase, episode: Number.isSafeInteger(per) ? Math.ceil(phase / per) : null,
         stage: Number.isSafeInteger(per) ? (phase - 1) % per + 1 : null, first: !!event.primeira_vez,
-        durationSeconds, details: { balance: { moedas: game.e?.conta?.moedas } } });
-      observer.phase = phase; observer.started = now;
-      if (observer.entries.length > 5000) observer.entries.shift();
+        durationSeconds, ...(build && { build }), ...(combat && { combat }), details: { balance: { moedas: game.e?.conta?.moedas } } });
+      observer.phase = phase; observer.started = now; observer.runBuild = endBuild; observer.resetCombat();
     };
     observer.listeners.push(observer.listener);
     globalThis[key] = observer;
   }
+  if (action === 'peek') observer.binding = binding;
   clearTimeout(observer.timer);
   observer.timer = setTimeout(() => {
     observer.detachSync?.();
+    if (observer.combatTimer != null && typeof clearInterval === 'function') clearInterval(observer.combatTimer);
     const i = observer.listeners.indexOf(observer.listener);
     if (i >= 0) observer.listeners.splice(i, 1);
     if (globalThis[key] === observer) delete globalThis[key];
@@ -262,8 +312,15 @@ export function clearHistoryBridge(action, nickname, acknowledgement = null) {
     return { ok: true };
   }
   observer.lastPeek = observer.seq;
-  return { session: observer.session, entries: observer.entries.slice() };
+  const count = game.e?.bags_sem_melhora, limit = game.N.bag?.melhora_garantida_depois_de;
+  const display = game.v?.bags?.melhora_garantida;
+  const cycle = globalThis.window?.__rubiniUpgrade?.upgradeCycle;
+  const improvement = Number.isSafeInteger(count) && count >= 0 && Number.isSafeInteger(limit) && limit > 0
+    ? { count, remaining: Math.max(1, limit - count + 1), available: display?.vale,
+      consumed: cycle?.game === game && cycle.consumedImprovement === true,
+      phase: game.e?.fase?.atual, easy: display?.fase_facil === true } : null;
+  return { session: observer.session, entries: observer.entries.slice(), improvement };
 }
 
-export const clearHistoryExpression = (action, nickname, acknowledgement = null) =>
-  '(' + clearHistoryBridge.toString() + ')(' + [action, nickname, acknowledgement].map(v => JSON.stringify(v)).join(',') + ')';
+export const clearHistoryExpression = (action, nickname, acknowledgement = null, binding = null) =>
+  '(' + clearHistoryBridge.toString() + ')(' + [action, nickname, acknowledgement, binding].map(v => JSON.stringify(v)).join(',') + ',' + clearBuildSnapshot.toString() + ')';

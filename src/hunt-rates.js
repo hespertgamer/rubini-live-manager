@@ -131,6 +131,14 @@ export function bestHunts(game, motor, ri, now = Date.now()) {
         return [name, hero.outfit_ativa, hero.equip?.map(slot => [slot.item?.id, slot.item?.tier]),
           Object.values(hero.nos || {}).map(tree => tree.map(node => node.ligado))];
       })]);
+    // Keep the actual HP of an ordinary monster when the fight advances to a boss
+    // or the account changes maps. The raw phase HP is not per monster in a horde.
+    const wave = e.luta?.onda;
+    const monster = wave?.tipo === 'comum' && wave.monstros?.find(item => item.vida_max > 0);
+    if (monster && wave.fase === current) {
+      observer.waveHealth ??= new Map();
+      observer.waveHealth.set(current, { hp: monster.vida_max, extra: v.time.engrossa });
+    }
     const point = {
       now, current, build, clock: e.contadores.tempo_de_jogo_s, clears: e.contadores.fases_vencidas,
       gold: e.medida?.moedas ?? e.conta?.moedas_ganhas, previousGold: e.medida?.ultimo?.moedas,

@@ -1,6 +1,7 @@
 import { createWorker, PSM } from 'tesseract.js';
 import english from '@tesseract.js-data/eng';
 import { PNG } from 'pngjs';
+import { Worker } from 'node:worker_threads';
 import { evaluatePage } from './chrome.js';
 import { wordHeader } from './live-word-template.js';
 
@@ -24,25 +25,29 @@ anchors.sort((a, b) => b.contrast - a.contrast);
 anchors.length = 16;
 
 // Locate the panel across the video in reference coordinates, then crop its text.
-export function wordImage({ data, width, height }, bgra = false) {
+export function wordImage({ data, width, height }, bgra = false, diagnose, preferred = null) {
   if (!width || !height) return null;
-  const gray = new Uint8Array(684 * 385);
-  for (let y = 0; y < 385; y++) {
-    const row = Math.floor(y * height / 385) * width;
-    for (let x = 0; x < 684; x++) {
-      const i = (row + Math.floor(x * width / 684)) * 4;
-      gray[y * 684 + x] = Math.round((data[i] + data[i + 1] + data[i + 2]) / 3);
+  let best = null, headerMatches = 0, strongestDark = 0;
+  const scales = new Set([preferred?.scale ?? 1, 1, 0.9, 1.1, 0.8, 1.25, 0.7, 1.4]);
+  for (const scale of scales) {
+    if (best && best.score < 16) break;
+    // Resample the frame so the header keeps its original pixel spacing.
+    const columns = Math.floor(684 / scale), rows = Math.floor(385 / scale);
+    const gray = new Uint8Array(columns * rows);
+    const offset = (x, y) => y * columns + x;
+    for (let y = 0; y < rows; y++) {
+      const row = Math.floor((y + 0.5) * scale * height / 385) * width;
+      for (let x = 0; x < columns; x++) {
+        const i = (row + Math.floor((x + 0.5) * scale * width / 684)) * 4;
+        gray[offset(x, y)] = Math.round((data[i] + data[i + 1] + data[i + 2]) / 3);
+      }
     }
-  }
-  let best = null;
-  for (const scale of [1, 0.85, 1.15]) {
-    const maxX = Math.floor(684 - 142 * scale), maxY = Math.floor(385 - 47 * scale);
-    const offset = (x, y) => Math.round(y * scale) * 684 + Math.round(x * scale);
+    const maxX = columns - 142, maxY = rows - 47;
     const samples = anchors.map(a => ({ index: offset(4 + a.x, 2 + a.y), value: a.value }));
     const positions = Array.from(header, (_, i) => offset(4 + i % 36, 2 + Math.floor(i / 36)));
     for (let top = 0; top <= maxY; top++) {
       for (let left = 0; left <= maxX; left++) {
-        const base = top * 684 + left;
+        const base = offset(left, top);
         let error = 0;
         for (const sample of samples) {
           error += Math.abs(gray[base + sample.index] - sample.value);
@@ -50,22 +55,39 @@ export function wordImage({ data, width, height }, bgra = false) {
         }
         if (error > 52 * samples.length) continue;
         error = 0;
-        const limit = (best?.score ?? 28) * header.length;
+        const limit = (best?.score ?? 34) * header.length;
         for (let i = 0; i < header.length && error < limit; i++)
           error += Math.abs(gray[base + positions[i]] - header[i]);
         if (error >= limit) continue;
+        headerMatches++;
         let dark = 0;
         for (let yy = 12; yy <= 32; yy += 5) for (let xx = 8; xx <= 132; xx += 8)
           if (gray[base + offset(xx, yy)] < 65) dark++;
-        if (dark >= 55) best = { left, top, scale, score: error / header.length };
+        strongestDark = Math.max(strongestDark, dark);
+        if (dark < 48) continue;
+        // A dark panel alone can match the title in other parts of the game.
+        let letters = 0;
+        for (let yy = 17; yy <= 28; yy += 2) for (let xx = 18; xx <= 124; xx += 2) {
+          const pixel = (Math.floor((top + yy + 0.5) * scale * height / 385) * width +
+            Math.floor((left + xx + 0.5) * scale * width / 684)) * 4;
+          const red = data[pixel + (bgra ? 2 : 0)], blue = data[pixel + (bgra ? 0 : 2)];
+          if (red > 145 && data[pixel + 1] > 65 && blue < 100 && red > data[pixel + 1]) letters++;
+        }
+        if (letters >= 4) best = { left: (left + 0.5) * scale - 0.5, top: (top + 0.5) * scale - 0.5,
+          scale, score: error / header.length };
       }
     }
-    if (best?.score === 0) break;
+    if (best?.score === 0 || (preferred && best && best.score < 24 &&
+        Math.abs(best.left - preferred.left) < 2 && Math.abs(best.top - preferred.top) < 2)) break;
   }
-  if (!best) return null;
+  if (!best) {
+    diagnose?.({ stage: 'cabeçalho', headerMatches, strongestDark });
+    return null;
+  }
   const { left, top, scale } = best;
   const crop = new PNG({ width: 520, height: 96 });
   let gold = 0, dark = 0;
+  const goldRows = new Uint16Array(crop.height);
   for (let y = 0; y < crop.height; y++) {
     const sourceY = (top + (11 + y / 4) * scale) * height / 385;
     const row = Math.floor(sourceY);
@@ -77,7 +99,10 @@ export function wordImage({ data, width, height }, bgra = false) {
       const offset = (row * width + column) * 4;
       const red = data[offset + (bgra ? 2 : 0)];
       const green = data[offset + 1], blue = data[offset + (bgra ? 0 : 2)];
-      if (red > 145 && green > 65 && blue < 100 && red > green) gold++;
+      if (red > 145 && green > 65 && blue < 100 && red > green) {
+        gold++;
+        goldRows[y]++;
+      }
       if (red < 60 && green < 60 && blue < 60) dark++;
       // Interpolate the strokes to preserve the openings in letters at 4x.
       const channel = offset + (bgra ? 2 : 0);
@@ -91,7 +116,24 @@ export function wordImage({ data, width, height }, bgra = false) {
       crop.data[pixel + 3] = 255;
     }
   }
-  if (dark < 33000 || gold < 300) return null;
+  if (dark < 30000 || gold < 300) {
+    diagnose?.({ stage: 'cores', dark, gold, score: best.score });
+    return null;
+  }
+  // Exclude adjacent text when the video scales the panel between template sizes.
+  const first = goldRows.findIndex(count => count >= 4);
+  let last = first;
+  for (let y = first + 1; y < crop.height && y - last <= 5; y++) {
+    if (goldRows[y] >= 4) last = y;
+  }
+  if (first < 0 || last - first < 16) {
+    diagnose?.({ stage: 'texto', gold, first, last });
+    return null;
+  }
+  for (let y = 0; y < crop.height; y++) {
+    if (y < first - 4 || y > last + 4) crop.data.fill(255, y * crop.width * 4, (y + 1) * crop.width * 4);
+  }
+  diagnose?.({ stage: 'painel', scale, left, top });
   return PNG.sync.write(crop, { deflateLevel: 1 });
 }
 
@@ -120,9 +162,9 @@ export async function gameWord(nickname, expected, text, deadline) {
   if (localStorage.getItem(key) === id) return null;
   if (!text) return id;
   if (id !== expected || Date.now() >= deadline) return null;
-  localStorage.setItem(key, id);
   const sent = Date.now();
   if (sent >= deadline) return null;
+  localStorage.setItem(key, id);
   const result = await api.mandaAPalavra(text);
   return { sent, ok: result?.ok === true, reason: result?.motivo, points: result?.ganhou };
 }
@@ -134,6 +176,80 @@ export function wordExpression(...args) {
 export async function submitWord(page, nickname, id, text, started) {
   return evaluatePage(page, wordExpression(nickname, id, text, started + 1000),
     { awaitPromise: true, timeout: 32000 });
+}
+
+// Read the decoded video directly when its origin permits canvas access.
+export function videoFrameExpression() {
+  return `(() => {
+    const video = document.querySelector('video');
+    if (!video || video.readyState < 2 || !video.videoWidth) return { error: 'video indisponível' };
+    try {
+      const canvas = window.__rubiniWordCanvas ??= document.createElement('canvas');
+      if (canvas.width !== 1368 || canvas.height !== 770) {
+        canvas.width = 1368;
+        canvas.height = 770;
+      }
+      const context = canvas.getContext('2d');
+      context.drawImage(video, 0, 0, canvas.width, canvas.height);
+      return { data: canvas.toDataURL('image/jpeg', 0.97) };
+    } catch (error) { return { error: error.name }; }
+  })()`;
+}
+
+export async function captureWordFrame(contents, video, decode) {
+  try {
+    const direct = await contents.executeJavaScript(videoFrameExpression());
+    if (direct?.data?.startsWith('data:image/')) {
+      const frame = await decode(direct.data);
+      if (!frame.isEmpty()) return { frame, source: 'vídeo' };
+    }
+  } catch { /* Fall back to the compositor when canvas is unavailable. */ }
+  const { x, y, width, height } = video;
+  const frame = await contents.capturePage({ x, y, width, height });
+  return { frame: frame.isEmpty() ? frame : frame.resize({ width: 1368, height: 770 }), source: 'janela' };
+}
+
+// One frame at a time. Keep CPU-heavy matching off Electron's main thread.
+export class WordReader {
+  constructor() {
+    this.worker = new Worker(new URL('./live-word-reader.js', import.meta.url));
+    this.worker.on('message', result => {
+      if (result.ready) return console.info('Palavra da live · OCR pronto');
+      const pending = this.pending;
+      clearTimeout(pending?.timer);
+      this.pending = null;
+      if (result.error) pending?.reject(new Error(result.error));
+      else pending?.resolve(result);
+    });
+    this.worker.on('error', error => this.fail(error));
+    this.worker.on('exit', () => this.fail(new Error('Leitor encerrado.')));
+  }
+
+  fail(error) {
+    this.error = error;
+    clearTimeout(this.pending?.timer);
+    this.pending?.reject(error);
+    this.pending = null;
+  }
+
+  read(frame) {
+    if (this.error) throw this.error;
+    if (this.pending) throw new Error('Leitura em andamento.');
+    const data = Uint8Array.from(frame.toBitmap());
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        this.fail(new Error('Tempo limite do leitor de palavras.'));
+        this.terminate();
+      }, 5000);
+      this.pending = { resolve, reject, timer };
+      this.worker.postMessage({ ...frame.getSize(), data }, [data.buffer]);
+    });
+  }
+
+  terminate() {
+    clearTimeout(this.pending?.timer);
+    this.worker.terminate();
+  }
 }
 
 export class LiveWord {
@@ -158,7 +274,7 @@ export class LiveWord {
   close() {
     const window = this.window;
     this.window = null;
-    this.reader?.then(worker => worker.terminate()).catch(() => {});
+    this.reader?.terminate();
     this.reader = null;
     this.events.clear();
     this.previous = null;
@@ -168,17 +284,31 @@ export class LiveWord {
   async check(account) {
     const { id, gameNickname: nickname } = account;
     const page = this.monitor.eventPages.get(id);
-    if (!page || !nickname || this.pending.has(id)) return;
+    if (!page || !nickname) {
+      this.events.delete(id);
+      return;
+    }
+    if (this.pending.has(id)) return;
     if (Date.now() < (this.nextCheck.get(id) || 0)) return;
     this.nextCheck.set(id, Date.now() + 180);
     this.pending.add(id);
     try {
-      const event = await evaluatePage(page, wordExpression(nickname), { awaitPromise: true, timeout: 1800 });
+      const expression = wordExpression(nickname);
+      const event = this.monitor.background?.sessions.has(page)
+        ? await this.monitor.background.evaluate(page, expression, { awaitPromise: true })
+        : await evaluatePage(page, expression, { awaitPromise: true, timeout: 1800 });
       if (event && this.monitor.eventPages.get(id) === page && account.liveWordEnabled &&
           this.attempts.get(id) !== event) {
-        if (this.events.get(id)?.event !== event) console.info('Palavra da live · rodada', event);
-        this.events.set(id, { event, page, nickname, checked: Date.now() });
-      } else this.events.delete(id);
+        const previous = this.events.get(id);
+        const checked = Date.now();
+        const opened = previous?.event === event ? previous.opened : checked;
+        if (previous?.event !== event) console.info('Palavra da live · rodada', event);
+        this.events.set(id, { event, page, nickname, checked, opened });
+      } else {
+        const previous = this.events.get(id);
+        if (previous) console.info('Palavra da live · campo indisponível', previous.event);
+        this.events.delete(id);
+      }
     } catch (error) {
       if (this.events.has(id)) console.warn('Palavra da live · consulta', error.message);
       this.events.delete(id);
@@ -199,7 +329,11 @@ export class LiveWord {
     catch { state.liveWord = 'Envio incerto · ' + text; }
     const elapsed = result?.sent - started;
     if (result) state.liveWord = (result.ok ? 'Acertou' : 'Recusada') + ' · ' + text + ' · ' + elapsed + ' ms';
-    else if (result === null) state.liveWord = 'Envio cancelado · campo ou prazo indisponível.';
+    else if (result === null) {
+      if (this.attempts.get(id) === event) this.attempts.delete(id);
+      state.liveWord = 'Envio cancelado · campo ou prazo indisponível.';
+      console.info('Palavra da live · envio cancelado antes da tentativa', event);
+    }
     await this.monitor.logAction(id, 'live_word', result?.ok ? 'ok' : result?.reason || 'uncertain',
       { event, text, elapsed, points: result?.points });
   }
@@ -219,34 +353,36 @@ export class LiveWord {
       this.window.webContents.setAudioMuted(true);
       this.window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
       this.window.loadURL('https://www.twitch.tv/rubini').catch(() => {});
-      this.reader = createReader().then(worker => {
-        console.info('Palavra da live · OCR pronto');
-        return worker;
-      });
-      this.reader.catch(() => {});
+      this.reader = new WordReader();
       this.lastVideo = 0;
       this.lastProgress = Date.now();
       this.nextVideoCheck = 0;
       this.playing = false;
     }
     for (const account of accounts) void this.check(account);
-    if (!this.events.size && Date.now() < this.nextVideoCheck) return;
-    this.nextVideoCheck = Date.now() + 1000;
-    if (this.busy) return;
+    if (this.busy || (!this.events.size && Date.now() < this.nextVideoCheck)) return;
+    this.nextVideoCheck = Date.now() + 250;
     this.busy = true;
     try {
       const contents = this.window.webContents;
       const video = await contents.executeJavaScript(`(() => {
         const v = document.querySelector('video');
         if (!v || v.paused || v.readyState < 2 || !v.videoWidth) return null;
+        if (!document.getElementById('rubini-word-video-style')) {
+          const style = document.createElement('style');
+          style.id = 'rubini-word-video-style';
+          style.textContent = 'video { position: fixed !important; inset: 0 !important; width: 100vw !important; height: 100vh !important; max-width: none !important; max-height: none !important; object-fit: contain !important; z-index: 2147483647 !important; pointer-events: none !important; }';
+          document.head.appendChild(style);
+        }
         const r = v.getBoundingClientRect();
         const scale = Math.min(r.width / v.videoWidth, r.height / v.videoHeight);
         const width = Math.round(v.videoWidth * scale), height = Math.round(v.videoHeight * scale);
         return { x: Math.round(r.x + (r.width - width) / 2), y: Math.round(r.y + (r.height - height) / 2),
-          width, height, time: v.currentTime };
+          width, height, sourceWidth: v.videoWidth, sourceHeight: v.videoHeight, time: v.currentTime };
       })()`);
       if (this.window?.webContents !== contents || contents.isDestroyed()) return;
       if (!video || video.time === this.lastVideo || video.width < 400 || video.height < 220) {
+        if (!video || Date.now() - this.lastProgress > 1000) this.previous = null;
         if (Date.now() - this.lastProgress > 30000) {
           this.playing = false;
           this.lastProgress = Date.now();
@@ -255,44 +391,57 @@ export class LiveWord {
         return;
       }
       this.lastProgress = Date.now();
-      if (!this.playing && this.lastVideo > 0) {
+      if (!this.playing || this.sourceWidth !== video.sourceWidth || this.sourceHeight !== video.sourceHeight) {
         this.playing = true;
-        console.info('Palavra da live · vídeo ativo', video.width, video.height);
+        this.sourceWidth = video.sourceWidth;
+        this.sourceHeight = video.sourceHeight;
+        console.info('Palavra da live · vídeo ativo', video.sourceWidth, video.sourceHeight, 'leitor 1368 × 770');
       }
+      if (video.time < this.lastVideo) this.previous = null;
       this.lastVideo = video.time;
-      const active = accounts.filter(a => Date.now() - this.events.get(a.id)?.checked < 600);
-      if (!active.length) {
-        this.previous = null;
-        for (const account of accounts) {
-          const state = this.monitor.state(account.id);
-          if (!this.attempts.has(account.id)) state.liveWord = this.monitor.eventPages.has(account.id)
-            ? 'Live conectada · aguardando palavra.' : 'Aguardando conexão com o jogo.';
+      for (const account of accounts) {
+        if (this.events.has(account.id) || this.attempts.has(account.id)) continue;
+        this.monitor.state(account.id).liveWord = this.monitor.eventPages.has(account.id)
+          ? 'Live conectada · monitorando vídeo.' : 'Aguardando conexão com o jogo.';
+      }
+      if (this.reader.error) this.reader = new WordReader();
+      const rounds = new Map([...this.events].map(([id, target]) => [id, target.event]));
+      const started = Date.now();
+      const { nativeImage } = await import('electron');
+      const { frame, source } = await captureWordFrame(contents, video, url => nativeImage.createFromDataURL(url));
+      if (this.window?.webContents !== contents) return;
+      if (frame.isEmpty()) {
+        if (Date.now() - (this.lastFrameLog || 0) > 5000) {
+          console.warn('Palavra da live · captura vazia', source);
+          this.lastFrameLog = Date.now();
         }
+        this.previous = null;
         return;
       }
-      const started = Date.now();
-      const { x, y, width, height } = video;
-      const frame = await contents.capturePage({ x, y, width, height });
+      const { text, value, confidence, diagnostic } = await this.reader.read(frame);
       if (this.window?.webContents !== contents) return;
-      const image = wordImage({ ...frame.getSize(), data: frame.toBitmap() }, true);
-      const text = image && await readWord(await this.reader, image, (value, confidence) => {
+      if (value !== undefined) {
         if (Date.now() - (this.lastReadLog || 0) > 1000 || value !== this.lastRead) {
           console.info('Palavra da live · leitura', value, confidence, Date.now() - started, 'ms');
           this.lastReadLog = Date.now();
           this.lastRead = value;
         }
-      });
-      if (!image && Date.now() - (this.lastReadLog || 0) > 5000) {
-        console.info('Palavra da live · aguardando moldura', video.time);
+      }
+      if (this.events.size && !text && Date.now() - (this.lastReadLog || 0) > 5000) {
+        console.info('Palavra da live · aguardando moldura', video.time, source,
+          frame.getSize().width, frame.getSize().height, JSON.stringify(diagnostic));
         this.lastReadLog = Date.now();
       }
-      if (this.window?.webContents !== contents) return;
       const previous = this.previous;
-      this.previous = text ? { text, started } : null;
+      this.previous = text ? { text, started, rounds } : null;
       if (!text || previous?.text !== text || Date.now() - previous.started >= 1000) return;
-      for (const account of active) {
+      for (const account of accounts) {
         const target = this.events.get(account.id);
-        if (target && Date.now() - target.checked < 600) void this.send(account, target, text, previous.started);
+        if (!target || Date.now() - target.checked >= 600 || started < target.opened) continue;
+        if (rounds.get(account.id) !== target.event) continue;
+        const priorRound = previous.rounds.get(account.id);
+        if (priorRound && priorRound !== target.event) continue;
+        void this.send(account, target, text, previous.started);
       }
     } catch (error) {
       if (this.lastError !== error.message) console.error('Palavra da live', error.message);

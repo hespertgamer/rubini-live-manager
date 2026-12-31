@@ -28,14 +28,27 @@ test('Raid clica uma vez por chamada e só confirma a participação informada p
   sync();
   assert.equal(sync().raidResults.length, 0);
   assert.equal(clicks, 1);
+  const entries = [];
+  context.window.__rubiniClearHistory = { game, recordAction: (...args) => {
+    entries.push(args);
+    return true;
+  } };
   raid.aberta = { id: 15, fase: 'luta', entrou: true };
-  assert.equal(sync().raidResults[0].confirmed, true);
+  const confirmed = sync().raidResults[0];
+  assert.equal(confirmed.confirmed, true);
+  assert.equal(confirmed.logged, true);
   assert.equal(sync().raidResults.length, 0);
+  assert.equal(entries.length, 1);
+  assert.equal(entries[0][0], 'raid');
+  assert.equal(entries[0][1], 'confirmada');
+  assert.equal(entries[0][2].raid, 15);
   raid.aberta = { id: 16, fase: 'entrada', entrou: false };
   sync();
   assert.equal(clicks, 2);
   raid.aberta = null;
   assert.equal(sync().raidResults[0].confirmed, false);
+  assert.equal(entries.length, 2);
+  assert.equal(entries[1][1], 'sem confirmação');
 });
 
 test('Fury restrito exige boss em luta ou raid com participação ativa', () => {

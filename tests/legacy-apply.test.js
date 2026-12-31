@@ -151,7 +151,7 @@ test('com oito cobranças fracionárias conclui as ativações gratuitas sem ult
   assert.equal(legacy.pontos_livres, 0);
 });
 
-test('aplica uma vez por confirmação e acumula apenas a economia por nós concluídos', async t => {
+async function monitoredSession(t) {
   const dir = await mkdtemp(path.join(os.tmpdir(), 'legacy-test-'));
   const { game, commands, context } = session();
   const original = globalThis.WebSocket;
@@ -179,20 +179,28 @@ test('aplica uma vez por confirmação e acumula apenas a economia por nós conc
   monitor.tick = async () => {};
   monitor.eventPages.set(id, 'fixture');
   const quote = target => monitor.quoteLegacy(id, monitor.rememberLegacy(id, readLegacy(game), target, false));
+  return { game, commands, monitor, id, quote, dir };
+}
+
+test('aplica uma vez por confirmação e acumula apenas a economia por nós concluídos', async t => {
+  const { game, commands, monitor, id, quote, dir } = await monitoredSession(t);
   const first = await quote([3, 13, 35]);
   assert.equal(commands.length, 0);
-  const result = await monitor.applyLegacy(id, first.quote, 'nodes');
+  await assert.rejects(monitor.applyLegacy(id, first.quote, 'nodes'), /Confirme o gasto/);
+  await assert.rejects(monitor.applyLegacy(id, first.quote, 'nodes', undefined, first.nodes.cost + 1), /Confirme o gasto/);
+  assert.equal(commands.length, 0);
+  const result = await monitor.applyLegacy(id, first.quote, 'nodes', undefined, first.nodes.cost);
   assert.deepEqual(result, { spent: 100, saved: 200, total: 200 });
   await assert.rejects(monitor.applyLegacy(id, first.quote, 'nodes'));
   const second = await quote([3, 15, 35]);
-  assert.equal((await monitor.applyLegacy(id, second.quote, 'nodes')).total, 400);
+  assert.equal((await monitor.applyLegacy(id, second.quote, 'nodes', undefined, second.nodes.cost)).total, 400);
   const third = await quote([3, 13, 35]);
-  assert.equal((await monitor.applyLegacy(id, third.quote, 'reset')).total, 400);
+  assert.equal((await monitor.applyLegacy(id, third.quote, 'reset', undefined, third.reset.cost)).total, 400);
   assert.equal(commands.filter(type => type === 'refazer_legacy').length, 1);
   const interrupted = await quote([3, 15, 35]);
   const originalCmd = game.cmd;
   game.cmd = command => command.tipo === 'apagar_casa' ? { ok: false, motivo: 'sem_moedas' } : originalCmd(command);
-  const partial = await monitor.applyLegacy(id, interrupted.quote, 'nodes');
+  const partial = await monitor.applyLegacy(id, interrupted.quote, 'nodes', undefined, interrupted.nodes.cost);
   assert.match(partial.interrupted, /1 alteração confirmada/);
   const restored = await new AccountStore(dir).load();
   assert.equal(restored.get(id).legacySavings, 400);
@@ -202,5 +210,68 @@ test('aplica uma vez por confirmação e acumula apenas a economia por nós conc
   assert.equal(remaining.nodes.removed, 1);
   assert.equal(remaining.savings, 200);
   await assert.rejects(monitor.applyLegacy(id, remaining.quote, 'reset'));
-  assert.deepEqual(await monitor.applyLegacy(id, remaining.quote, 'nodes'), { spent: 100, saved: 200, total: 600 });
+  assert.deepEqual(await monitor.applyLegacy(id, remaining.quote, 'nodes', undefined, remaining.nodes.cost),
+    { spent: 100, saved: 200, total: 600 });
+
+});
+
+test('reconsulta montagens bloqueadas, persiste a compra e aplica na montagem escolhida', async t => {
+  const { game, commands, monitor, id, dir } = await monitoredSession(t);
+  const originalCmd = game.cmd;
+  const legacy = game.v.legacy;
+  const original = [3, 15, 35];
+  const target = [3, 13, 35];
+  legacy.montagens = [
+    { n: 0, em_uso: true, pode: true, casas: original },
+    { n: 1, em_uso: false, pode: false, casas: [] },
+    { n: 2, em_uso: false, pode: false, casas: target }
+  ];
+  const simulation = monitor.rememberLegacy(id, readLegacy(game), target, false);
+  const locked = await monitor.quoteLegacy(id, simulation);
+  assert.deepEqual(locked.destinations.map(m => m.number), [0]);
+  await assert.rejects(monitor.applyLegacy(id, locked.quote, 'nodes', 1), /indisponível/);
+  legacy.montagens[1].pode = legacy.montagens[2].pode = true;
+  const purchased = await monitor.quoteLegacy(id, simulation);
+  assert.deepEqual(purchased.destinations.map(m => m.number), [0, 1, 2]);
+  assert.equal(purchased.destinations[1].nodes.cost, 0);
+  assert.equal(purchased.destinations[2].switchBoard.cost, 0);
+  const savedAccount = await new AccountStore(dir).load();
+  assert.deepEqual(savedAccount.get(id).legacyMontages, [0, 1, 2]);
+  monitor.store = savedAccount;
+  for (const montage of legacy.montagens) {
+    Object.defineProperty(montage, 'pode', { get: () => assert.fail('Compra já confirmada') });
+  }
+  game.cmd = command => {
+    if (command.tipo !== 'usar_montagem') return originalCmd(command);
+    commands.push(command.tipo);
+    const destination = legacy.montagens[command.n];
+    legacy.montagens.forEach(m => { m.em_uso = m === destination; });
+    legacy.casas.forEach(tile => { tile.acesa = destination.casas.includes(tile.i); });
+    legacy.preco_de_refazer_tudo = legacy.preco_de_apagar * destination.casas.length;
+    legacy.pontos_livres = legacy.pontos_ganhos - legacy.casas.reduce((sum, tile) =>
+      sum + (tile.acesa ? tile.custo : 0), 0);
+    return { ok: true, eventos: [{ tipo: 'montagem_em_uso', n: command.n }] };
+  };
+  const cached = await monitor.quoteLegacy(id, simulation);
+  const before = commands.length;
+  legacy.montagens[1].casas = [3];
+  await assert.rejects(monitor.applyLegacy(id, cached.quote, 'nodes', 1), /montagem/);
+  assert.equal(commands.length, before);
+  legacy.montagens[1].casas = [];
+  const fresh = await monitor.quoteLegacy(id, monitor.rememberLegacy(id, readLegacy(game, [0, 1, 2]), target, false));
+  const applied = await monitor.applyLegacy(id, fresh.quote, 'nodes', 1);
+  assert.equal(applied.montage, 2);
+  assert.equal(applied.spent, 0);
+  assert.deepEqual(commands.slice(before), ['usar_montagem', 'acender_casa', 'acender_casa', 'acender_casa']);
+  assert.deepEqual(legacy.casas.filter(tile => tile.acesa).map(tile => tile.i), target);
+  assert.deepEqual(legacy.montagens[0].casas, original);
+  legacy.montagens[1].casas = target;
+  legacy.preco_de_refazer_tudo = 300;
+  legacy.montagens[2].casas = [3];
+  const reset = await monitor.quoteLegacy(id, monitor.rememberLegacy(id, readLegacy(game, [0, 1, 2]), target, false));
+  assert.equal(reset.destinations.find(m => m.number === 2).reset.cost, 100);
+  const result = await monitor.applyLegacy(id, reset.quote, 'reset', 2, 100);
+  assert.equal(result.spent, 100);
+  assert.equal(result.montage, 3);
+  assert.deepEqual(legacy.casas.filter(tile => tile.acesa).map(tile => tile.i), target);
 });

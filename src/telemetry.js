@@ -8,7 +8,7 @@ import { bestHunts, improvementCounter } from './hunt-rates.js';
 export { bestHunts };
 
 // Read-only snapshot of the public account label and heroes deployed in the game.
-export function readGameIdentity(frame) {
+export function readGameIdentity(frame, unlocked) {
   if (location.origin !== 'https://rubini.live' || !/^\/jogos\/?$/.test(location.pathname))
     return { connected: false, nickname: null, characters: [] };
   const session = window.SITE?.estadoDaSessao?.();
@@ -51,7 +51,7 @@ export function readGameIdentity(frame) {
     consumed: counter.consumed === true,
     count: game.e?.bags_sem_melhora, available: counter.vale,
     easy: game.v?.bags?.melhora_garantida?.fase_facil === true };
-  const legacy = readLegacy(game);
+  const legacy = readLegacy(game, unlocked);
   if (legacy) identity.legacy = legacy;
   const shop = game?.v?.bencaos;
   for (const [key, id] of [['owl', 'xp'], ['clover', 'sorte'], ['mill', 'po']]) {
@@ -61,6 +61,7 @@ export function readGameIdentity(frame) {
   }
   if (Number.isSafeInteger(game?.N?.fases?.por_regiao)) identity.perEpisode = game.N.fases.por_regiao;
   if (Number.isSafeInteger(game?.e?.fase?.maxima)) identity.maximum = game.e.fase.maxima;
+  if (Number.isSafeInteger(game?.e?.fase?.atual)) identity.currentPhase = game.e.fase.atual;
   const motor = frame?.contentWindow?.MotorRubiniIdle;
   if (identity.maximum && motor) {
     try {
@@ -95,14 +96,14 @@ export function mapGameScreen(findFuryButton, frame) {
     game: !!game, roster: Array.isArray(game?.e?.elenco), fury: !!findFuryButton() };
 }
 
-export const gameTelemetryExpression = `(() => {
+export const gameTelemetryExpression = (unlocked = []) => `(() => {
   const upgradePower = ${upgradePower.toString()};
   const lockedItems = ${lockedItems.toString()};
   const improvementCounter = ${improvementCounter.toString()};
   const bestHunts = ${bestHunts.toString()};
   const readLegacy = ${readLegacy.toString()};
   const frame = (${furyFrame.toString()})();
-  const identity = (${readGameIdentity.toString()})(frame);
+  const identity = (${readGameIdentity.toString()})(frame, ${JSON.stringify(unlocked)});
   const mapping = (${mapGameScreen.toString()})(${findFuryButton.toString()}, frame);
   return { identity, mapping };
 })()`;

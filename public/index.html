@@ -8,6 +8,8 @@
   <link rel="stylesheet" href="./style.css">
   <script src="./legacy.js" defer></script>
   <script src="./skills.js" defer></script>
+  <script src="./forge-catalog.js" defer></script>
+  <script src="./forge.js" defer></script>
   <script src="./app.js" defer></script>
 </head>
 <body>
@@ -18,6 +20,7 @@
       <h1>Contas e automações</h1></div>
     </div>
     <div class="header-tools">
+      <button id="open-forge" class="secondary" type="button">Simulador de forja</button>
       <button id="scan" class="secondary" type="button">Buscar sessões</button>
       <button id="update-app" class="secondary" type="button">Verificar atualizações</button>
       <button id="jump-terminal" class="secondary" type="button">Logs</button></div>
@@ -50,6 +53,31 @@
   <footer class="app-footer"><span id="app-version"></span></footer>
   <dialog id="dialog"><form method="dialog"><h2 id="dialog-title"></h2><input id="dialog-input" maxlength="80"><div class="row"><button value="cancel" class="secondary">Cancelar</button><button value="confirm">Confirmar</button></div></form></dialog>
   <dialog id="inventory-dialog" aria-labelledby="inventory-title"></dialog>
+  <dialog id="forge-dialog" aria-labelledby="forge-title">
+    <header class="card-head"><h2 id="forge-title">Simulador de forja</h2>
+      <button id="close-forge" class="secondary" type="button">Fechar</button></header>
+    <p class="section-help">Simule o poder de uma peça após subir de tier. Nenhuma ação será enviada ao jogo.</p>
+    <form id="forge-form">
+      <label for="forge-query">Nome do item</label>
+      <div class="loot-input-wrap">
+        <input id="forge-query" placeholder="Ex. Sword" autocomplete="off" required role="combobox"
+          aria-autocomplete="list" aria-controls="forge-options" aria-expanded="false">
+        <div id="forge-options" class="loot-suggestions" role="listbox" hidden></div>
+      </div>
+      <label for="forge-power">Poder atual do item</label>
+      <input id="forge-power" placeholder="Ex. 1250 ou 1,25k" required>
+      <label for="forge-current">Tier atual</label>
+      <input id="forge-current" type="number" min="0" max="10" step="1" value="0" required>
+      <label for="forge-target">Tier alvo</label>
+      <input id="forge-target" type="number" min="0" max="10" step="1" value="10" required>
+      <div id="forge-account-field" hidden>
+        <label for="forge-account">Conta para comparar com o equipamento</label>
+        <select id="forge-account"></select>
+      </div>
+      <button type="submit">Simular</button>
+    </form>
+    <div id="forge-result" role="status" aria-live="polite"></div>
+  </dialog>
   <dialog id="inventory-settings" aria-labelledby="inventory-settings-title"></dialog>
   <dialog id="legacy-apply" aria-labelledby="legacy-apply-title"></dialog>
   <dialog id="history-dialog" aria-labelledby="history-title">

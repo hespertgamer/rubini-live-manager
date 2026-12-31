@@ -5,7 +5,8 @@ import { browserIds, profileKey } from './chrome.js';
 import { DEFAULT_BAG_THRESHOLD, DEFAULT_BAG_FILL_PERCENT, validBagThreshold, validBagFillPercent, validInventoryRules } from './bags.js';
 import { validTierSelections } from './tier.js';
 import { addEventCredit } from './events.js';
-import { offlineBoard, validPriorities } from './legacy.js';
+import { offlineBoard, validPriorities, legacyLayout } from './legacy.js';
+import { legacyPreset } from './legacy-presets.js';
 import { upgradeSettings } from './upgrade-hunt.js';
 
 export function inventoryMode(account) {
@@ -130,6 +131,7 @@ export class AccountStore {
     if ('huntMode' in changes && !['off', 'exp', 'gold', 'bag', 'bestiary', 'upgrade', 'chests'].includes(changes.huntMode))
       throw new Error('Modo de hunt inválido.');
     const previousUpgrade = account.upgrade, previousHunt = account.huntMode;
+    const previousUpgradeRevision = account.upgradeRevision;
     const previousFarmImprovement = account.farmImprovement;
     const previousClearPhase = account.clearPhase;
     if ('clearPhase' in changes && !['latest', 'won'].includes(changes.clearPhase))
@@ -180,7 +182,10 @@ export class AccountStore {
       account.huntMode = changes.huntMode ?? (changes.bestiaryEnabled ? 'bestiary' : 'off');
       delete account.bestiaryEnabled;
     }
-    if ('upgrade' in changes) account.upgrade = upgrade;
+    if ('upgrade' in changes) {
+      account.upgrade = upgrade;
+      account.upgradeRevision = randomUUID();
+    }
     if ('farmImprovement' in changes) account.farmImprovement = changes.farmImprovement;
     if ('clearPhase' in changes) account.clearPhase = changes.clearPhase;
     if (typeof changes.eventsEnabled === 'boolean') account.eventsEnabled = changes.eventsEnabled;
@@ -202,6 +207,7 @@ export class AccountStore {
         account.clearPhase = previousClearPhase;
       if ('upgrade' in changes && account.upgrade === upgrade) {
         account.upgrade = previousUpgrade;
+        account.upgradeRevision = previousUpgradeRevision;
         account.huntMode = previousHunt;
       }
       if ('inventoryRules' in changes && account.inventoryRules === changes.inventoryRules)
@@ -224,6 +230,54 @@ export class AccountStore {
       await this.save();
     } catch (error) {
       account.legacyPriorities = previous;
+      throw error;
+    }
+  }
+
+  async saveLegacyPreset(id, preset, groups, board) {
+    const defaults = legacyPreset(preset);
+    if (groups !== null && (!validPriorities(groups, board, true) || groups.length !== defaults.length))
+      throw new Error('Distribuição inválida.');
+    const account = this.get(id);
+    const previous = account.legacyPresets;
+    const previousLayouts = account.legacyLayouts;
+    account.legacyLayouts = { ...previousLayouts };
+    delete account.legacyLayouts[preset];
+    account.legacyPresets = { ...previous };
+    if (groups === null) delete account.legacyPresets[preset];
+    else account.legacyPresets[preset] = structuredClone(groups);
+    try { await this.save(); }
+    catch (error) { account.legacyPresets = previous; account.legacyLayouts = previousLayouts; throw error; }
+    return account.legacyPresets;
+  }
+
+  async saveLegacyLayout(id, preset, ids, board) {
+    legacyPreset(preset);
+    if (ids !== null) legacyLayout(board, ids);
+    if (ids && preset === 'boss' && board.tiles.some(tile => ids.includes(tile.id) && tile.effects.moedas))
+      throw new Error('Boss e Sustain exige zero moedas.');
+    const account = this.get(id);
+    const previous = account.legacyLayouts;
+    account.legacyLayouts = { ...previous };
+    if (ids === null) delete account.legacyLayouts[preset];
+    else account.legacyLayouts[preset] = [...ids];
+    try { await this.save(); }
+    catch (error) { account.legacyLayouts = previous; throw error; }
+  }
+
+  async rememberLegacyMontages(id, board) {
+    if (board.montage == null) return;
+    const account = this.get(id);
+    const previous = account.legacyMontages;
+    const known = previous ?? [];
+    const numbers = [board.montage, ...board.savedBoards.map(saved => saved.number)];
+    const added = numbers.filter(number => !known.includes(number));
+    if (!added.length) return;
+    account.legacyMontages = [...known, ...added];
+    try {
+      await this.save();
+    } catch (error) {
+      account.legacyMontages = previous;
       throw error;
     }
   }

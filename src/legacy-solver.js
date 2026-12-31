@@ -1,4 +1,5 @@
 import loadHighs from 'highs';
+import { legacyPreset } from './legacy-presets.js';
 import { legacyAdjacent as adjacent, legacyTotals, validPriorities } from './legacy.js';
 
 const variable = tile => 't' + tile.id;
@@ -42,10 +43,10 @@ function connectedOrder(board, selected, fixed) {
 
 // Complete a feasible plan with the remaining budget. The same fallback is
 // used when the solver reaches its time limit before proving every priority.
-function complete(board, selected, fixed, priorities, maxima, points, optimal) {
+function complete(board, selected, fixed, priorities, maxima, points, optimal, fill = true) {
   let spent = selected.reduce((total, tile) => total + tile.cost, 0);
   const requested = new Set(priorities.flat());
-  const groups = [...priorities, Object.keys(maxima).filter(stat => !requested.has(stat))];
+  const groups = fill ? [...priorities, Object.keys(maxima).filter(stat => !requested.has(stat))] : priorities;
   const chosen = new Set(selected);
   while (spent < points) {
     const totals = legacyTotals(board, [...chosen]);
@@ -59,6 +60,7 @@ function complete(board, selected, fixed, priorities, maxima, points, optimal) {
         return gain + Math.min(available, tile.effects[stat] || 0) / maxima[stat] / tile.cost;
       }, 0));
       const comparison = bestScore && score.findIndex((value, index) => Math.abs(value - bestScore[index]) > 1e-9);
+      if (!fill && !score.some(value => value > 0)) continue;
       if (!best || (comparison >= 0 && score[comparison] > bestScore[comparison])) {
         best = tile;
         bestScore = score;
@@ -73,7 +75,57 @@ function complete(board, selected, fixed, priorities, maxima, points, optimal) {
   return { order: order.map(tile => tile.id), spent, totals: legacyTotals(board, chosen), maxima, optimal };
 }
 
-export async function simulateLegacy(board, { priorities, points, keep = false }) {
+// Extend each saved montage using its existing houses as a fixed starting point.
+export function planFreeLegacy(board, account) {
+  const active = board.tiles.filter(tile => tile.active).map(tile => tile.id);
+  const montages = [{ number: board.montage, tiles: active }, ...(board.savedBoards || [])];
+  const plans = [];
+  for (const montage of montages) {
+    const preset = ['xp', 'gold', 'boss'][montage.number];
+    if (!preset) continue;
+    const fixed = new Set(board.tiles.filter(tile => montage.tiles.includes(tile.id)));
+    const spent = [...fixed].reduce((sum, tile) => sum + tile.cost, 0);
+    if (fixed.size !== montage.tiles.length || spent > board.points)
+      throw new Error('A montagem ' + (montage.number + 1) + ' mudou. Atualize o Legacy Board.');
+    if (spent === board.points) continue;
+    const groups = account.legacyPresets?.[preset] ?? legacyPreset(preset);
+    if (!validPriorities(groups, board, true)) throw new Error('Prioridades inválidas na montagem ' + (montage.number + 1) + '.');
+    const layout = account.legacyLayouts?.[preset];
+    const tiles = board.tiles.filter(tile => fixed.has(tile) || (preset !== 'boss' || !tile.effects.moedas));
+    const allowed = { ...board, tiles };
+    const maxima = legacyTotals(board, board.tiles);
+    const selected = [...fixed];
+    if (layout) {
+      const preferred = new Set(layout);
+      const budget = board.points - spent;
+      let remaining = budget;
+      const reached = [board.center, ...selected];
+      for (const tile of reached) {
+        for (const next of tiles) {
+          if (!preferred.has(next.id) || selected.includes(next) || next.cost > remaining || !adjacent(tile, next)) continue;
+          selected.push(next);
+          reached.push(next);
+          remaining -= next.cost;
+        }
+      }
+    }
+    const result = complete(allowed, selected, fixed, [...groups, legacyPreset(preset).flat()], maxima, board.points, false, false);
+    if (result.order.length) plans.push({ number: montage.number, target: [...montage.tiles, ...result.order],
+      points: result.spent - spent, order: result.order });
+  }
+  return plans;
+}
+
+export async function simulateLegacy(board, { priorities, points, keep = false, preset, fill = false, groups }) {
+  const excluded = preset === 'boss' ? board.tiles.filter(tile => tile.effects.moedas) : [];
+  if (preset) {
+    const defaults = legacyPreset(preset);
+    const configured = groups ?? defaults;
+    if (!validPriorities(configured, board, true) || configured.length !== defaults.length)
+      throw new Error('Distribuição inválida.');
+    priorities = fill ? configured : configured.slice(0, 1);
+    keep = false;
+  }
   if (!validPriorities(priorities, board)) throw new Error('Escolha os status do board uma vez cada.');
   const fixed = new Set(keep ? board.tiles.filter(tile => tile.active) : []);
   const spent = [...fixed].reduce((total, tile) => total + tile.cost, 0);
@@ -83,6 +135,7 @@ export async function simulateLegacy(board, { priorities, points, keep = false }
   const cost = sum(board.tiles.map(tile => tile.cost + ' ' + variable(tile)));
   if (keep && Number.isSafeInteger(board.free)) points = Math.min(points, spent + board.free);
   const constraints = [cost + ' <= ' + points];
+  for (const tile of excluded) constraints.push(variable(tile) + ' = 0');
   const tieBreak = board.tiles.map(tile => tile.cost / (points + 1) + ' ' + variable(tile)).join(' - ');
   for (const tile of fixed) constraints.push(variable(tile) + ' = 1');
   const neighbors = new Map(board.tiles.map(tile => [tile, board.tiles.filter(other => adjacent(tile, other))]));
@@ -105,16 +158,23 @@ export async function simulateLegacy(board, { priorities, points, keep = false }
   const solver = await loadHighs();
   const deadline = performance.now() + 4000;
   let best = [...fixed];
+  const finish = optimal => {
+    const allowed = excluded.length ? { ...board, tiles: board.tiles.filter(tile => !excluded.includes(tile)) } : board;
+    const completion = preset && fill ? [...priorities, legacyPreset(preset).flat()] : priorities;
+    const result = complete(allowed, best, fixed, completion, maxima, points, optimal, !preset || fill);
+    if (preset) result.priorities = priorities;
+    return result;
+  };
   for (const score of scores) {
     // Solve each priority to optimality and lock its score before optimizing the next.
     while (true) {
       const objective = score + ' - ' + tieBreak;
       const model = ['Maximize', objective, 'Subject To', ...constraints, 'Binary', board.tiles.map(variable).join(' '), 'End'].join('\n');
       const time = (deadline - performance.now()) / 1000;
-      if (time <= 0) return complete(board, best, fixed, priorities, maxima, points, false);
+      if (time <= 0) return finish(false);
       const solution = solver.solve(model, { output_flag: false, mip_rel_gap: 0, mip_abs_gap: 0, time_limit: time });
       if (solution.Status === 'Time limit reached')
-        return complete(board, best, fixed, priorities, maxima, points, false);
+        return finish(false);
       if (solution.Status !== 'Optimal') throw new Error('Não foi possível concluir a simulação.');
       const selected = board.tiles.filter(tile => solution.Columns[variable(tile)].Primal > 0.5);
       const { remaining } = connectedOrder(board, selected, fixed);
@@ -142,5 +202,5 @@ export async function simulateLegacy(board, { priorities, points, keep = false }
       }
     }
   }
-  return complete(board, best, fixed, priorities, maxima, points, true);
+  return finish(true);
 }

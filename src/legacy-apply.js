@@ -89,6 +89,24 @@ export function planRedistribution(board, targetIds, price, resetPrice, balance)
   return { reset, nodes, switchBoard, balance, price, savings: Math.max(0, reset.cost - nodes.cost) };
 }
 
+export function planDestination(board, saved, target, price, balance) {
+  const tiles = board.tiles.map(tile => ({ ...tile, active: saved.tiles.includes(tile.id) }));
+  const spent = tiles.reduce((sum, tile) => sum + (tile.active ? tile.cost : 0), 0);
+  if (tiles.filter(tile => tile.active).length !== saved.tiles.length)
+    throw new Error('A montagem salva contém casas inválidas.');
+  const destination = { ...board, montage: saved.number, savedBoards: [], tiles, free: board.points - spent };
+  // The game prices a full reset per lit house in the selected montage.
+  const options = planRedistribution(destination, target, price, price * saved.tiles.length, balance);
+  const switchStep = { tipo: 'usar_montagem', n: saved.number };
+  if (!options.nodes.steps.length) {
+    options.switchBoard = { number: saved.number, cost: 0, steps: [switchStep] };
+  } else {
+    options.nodes.steps.unshift(switchStep);
+    options.reset.steps.unshift(switchStep);
+  }
+  return options;
+}
+
 // All commands go through the game's public controls. The quoted board and
 // the price must still match in the same session when the user confirms.
 export async function legacyBridge(nickname, request, readBoard = readLegacy) {
@@ -106,29 +124,41 @@ export async function legacyBridge(nickname, request, readBoard = readLegacy) {
     return session?.logado && session.nick?.trim().toLowerCase() === nickname.toLowerCase() &&
       frame.contentWindow?.RI?.jogo === game && !game?.parado;
   };
-  const board = readBoard(game);
+  const board = readBoard(game, request.unlocked);
   if (!nickname || !board || !connected() || typeof game.cmd !== 'function')
     return { ok: false, reason: 'Conecte a conta ao jogo para aplicar o Legacy Board.' };
-  if (JSON.stringify(board) !== JSON.stringify(request.board))
+  if (request.readOnly && !request.steps) return { ok: true, board };
+  const { savedBoards, ...activeBoard } = board;
+  const { savedBoards: previous, ...expected } = request.board;
+  if (JSON.stringify(activeBoard) !== JSON.stringify(expected))
     return { ok: false, reason: 'O tabuleiro mudou. Simule novamente.' };
   const price = game.v.legacy.preco_de_apagar;
-  const resetPrice = game.v.legacy.preco_de_refazer_tudo;
+  const activeResetPrice = game.v.legacy.preco_de_refazer_tudo;
   const balance = game.e?.conta?.moedas;
-  if (!request.steps) return { ok: true, price, resetPrice, balance };
-  if (price !== request.price || resetPrice !== request.resetPrice)
-    return { ok: false, reason: 'Os preços mudaram. Confira os novos valores antes de aplicar.' };
+  if (!request.steps) return { ok: true, price, resetPrice: activeResetPrice, balance, board };
   // Rubini prices can be fractional. Count paid commands instead of repeatedly
   // adding the unit price, which can exceed the quoted total by a few ULPs.
-  const reset = request.steps[0]?.tipo === 'refazer_legacy';
   const switching = request.steps[0]?.tipo === 'usar_montagem';
-  if (request.steps.some(step => step.tipo === 'usar_montagem') && (!switching || request.steps.length !== 1 ||
-      !board.savedBoards?.some(m => m.number === request.steps[0].n && m.tiles.length === request.target.length &&
-        request.target.every(id => m.tiles.includes(id)))))
+  const offset = switching ? 1 : 0;
+  const reset = request.steps[offset]?.tipo === 'refazer_legacy';
+  const number = request.steps[0]?.n;
+  const saved = savedBoards?.find(m => m.number === number);
+  const expectedSaved = previous?.find(m => m.number === number);
+  const switchOnly = switching && request.steps.length === 1;
+  const invalidDestination = request.destination != null && request.destination !== (switching ? number : board.montage);
+  const changed = switching && (!saved || JSON.stringify(saved) !== JSON.stringify(expectedSaved));
+  if (invalidDestination || changed || request.steps.slice(offset).some(step => step.tipo === 'usar_montagem') ||
+      (switching && !switchOnly && request.destination !== number))
+    return { ok: false, reason: 'A montagem não corresponde à simulação.' };
+  if (switchOnly && (saved.tiles.length !== request.target.length || !request.target.every(id => saved.tiles.includes(id))))
     return { ok: false, reason: 'A montagem não corresponde à simulação.' };
   const removals = request.steps.filter(step => step.tipo === 'apagar_casa').length;
+  const resetPrice = switching ? price * saved.tiles.length : activeResetPrice;
+  if (price !== request.price || resetPrice !== request.resetPrice)
+    return { ok: false, reason: 'Os preços mudaram. Confira os novos valores antes de aplicar.' };
   const quotedCost = reset ? resetPrice : removals * price;
   if (quotedCost !== request.cost || request.steps.some((step, index) =>
-    step.tipo === 'refazer_legacy' && (index !== 0 || removals > 0)))
+    step.tipo === 'refazer_legacy' && (index !== offset || removals > 0)))
     return { ok: false, reason: 'A sequência diverge do custo confirmado.' };
   if (!Number.isFinite(balance) || balance < quotedCost)
     return { ok: false, reason: 'Saldo de gold insuficiente.' };
@@ -145,7 +175,7 @@ export async function legacyBridge(nickname, request, readBoard = readLegacy) {
       current.casas.every(tile => !!tile.acesa === active.has(tile.i));
   };
   const currentBalance = () => Number.isFinite(game.e?.conta?.moedas) ? { moedas: game.e.conta.moedas } : undefined;
-  const stop = reason => ({ ok: false, reason, completed, charged: charged(), balance: currentBalance(), board: readBoard(game) });
+  const stop = reason => ({ ok: false, reason, completed, charged: charged(), balance: currentBalance(), board: readBoard(game, request.unlocked) });
   try {
     for (const step of request.steps) {
       if (!connected() || !matches()) return stop('A sessão ou o tabuleiro mudou durante a aplicação.');
@@ -166,13 +196,13 @@ export async function legacyBridge(nickname, request, readBoard = readLegacy) {
         });
       }
       if (!result?.ok) return stop('O jogo recusou a operação. ' + (result?.motivo || ''));
-      if (switching) {
+      if (step.tipo === 'usar_montagem') {
         if (!result.eventos?.some(entry => entry.tipo === 'montagem_em_uso' && entry.n === step.n))
           return stop('O jogo não confirmou a troca de montagem.');
         montage = step.n;
         active.clear();
         free = board.points;
-        for (const id of request.target) {
+        for (const id of saved.tiles) {
           active.add(id);
           free -= costs.get(id);
         }
@@ -199,7 +229,7 @@ export async function legacyBridge(nickname, request, readBoard = readLegacy) {
     }
     if (charged() !== request.cost || active.size !== request.target.length ||
         !request.target.every(id => active.has(id))) return stop('O resultado divergiu da simulação.');
-    return { ok: true, completed, charged: charged(), balance: currentBalance(), board: readBoard(game) };
+    return { ok: true, completed, charged: charged(), balance: currentBalance(), board: readBoard(game, request.unlocked) };
   } catch (error) {
     return stop(error.message);
   }

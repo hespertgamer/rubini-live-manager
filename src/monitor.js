@@ -1,6 +1,8 @@
 import { randomUUID } from 'node:crypto';
 import { skillsExpression } from './skills.js';
-import { legacyExpression, planRedistribution } from './legacy-apply.js';
+import { legacyMontageFor, montageExpression } from './legacy-montage.js';
+import { legacyExpression, planDestination, planRedistribution } from './legacy-apply.js';
+import { planFreeLegacy } from './legacy-solver.js';
 import { browserIds, browserName, findProfilePages, inspectProfileTargets, evaluatePage, openProfile, openLoginProfile, isProfileRunning, discoverBrowserProfiles } from './chrome.js';
 import { BackgroundSessions } from './background-session.js';
 import { gameWatcherExpression } from './fury-action.js';
@@ -15,6 +17,7 @@ import { streamChestExpression } from './stream-chest.js';
 import { tierAttemptKey, tierResource } from './tier.js';
 import { clearHistoryExpression } from './history.js';
 import { gradeCatalog, lootExpression } from './loot.js';
+import { forgeComparisonExpression } from './forge-comparison.js';
 
 // An open page may still have the combined watcher from a previous manager run.
 function combatExpression(settings) {
@@ -34,6 +37,7 @@ export class FuryMonitor {
     this.store = store;
     this.history = history;
     this.historyBusy = new Set();
+    this.historyPending = new Set();
     this.states = new Map();
     this.busy = new Set();
     this.bagBusy = new Set();
@@ -151,21 +155,38 @@ export class FuryMonitor {
     const plan = this.skillPlans.get(id);
     const action = request.action;
     if (action === 'simulate') {
-      const { build } = request;
-      const response = await evaluatePage(page, skillsExpression(nickname, { action, build }),
-        { awaitPromise: true, timeout: 45000 });
+      const { build, targetPhase } = request;
+      if (build === 'hunt-hybrid' && (!Number.isSafeInteger(targetPhase) || targetPhase < 1 ||
+          targetPhase > this.state(id).identity?.maximum))
+        throw new Error('Escolha uma fase liberada no jogo.');
+      this.skillPlans.delete(id);
+      const legacy = build === 'hunt-hybrid' && request.prepareLegacy === true
+        ? await this.prepareLegacyPoints(id, page, account) : [];
+      const clearRecords = build === 'hunt-hybrid' && this.history
+        ? (await this.history.list(id, { type: 'clear', phase: targetPhase, limit: 20 })).entries
+        : [];
+      const response = await evaluatePage(page, skillsExpression(nickname, { action, build, targetPhase, clearRecords }),
+        { awaitPromise: true, timeout: build === 'hunt-hybrid' ? 120000 : 45000 });
       if (!response?.ok) throw new Error(response?.reason || 'Simulação indisponível.');
       if (page !== this.eventPages.get(id)) throw new Error('A sessão mudou. Simule novamente.');
+      if (response.result.unavailable) return { ...response.result, legacy };
       const simulation = randomUUID();
       this.skillPlans.set(id, { simulation, page, nickname, result: response.result });
       const { signature, ...visible } = response.result;
-      return { ...visible, simulation };
+      return { ...visible, simulation, legacy };
     }
     if (!plan || plan.page !== page || plan.nickname !== nickname || plan.simulation !== request.simulation ||
         !['quote', 'apply'].includes(action)) throw new Error('Simule novamente com a conta conectada.');
     const swap = request.swap === true;
-    if (action === 'apply' && (!plan.quote || plan.quote !== request.quote || plan.swap !== swap))
+    const level = request.level ?? 0;
+    const choice = plan.result.levels?.find(item => item.level === level);
+    if (!Number.isSafeInteger(level) || (level !== 0 && (!choice || swap)))
+      throw new Error('Escolha um nível disponível na simulação.');
+    if (action === 'apply' && (!plan.quote || plan.quote !== request.quote || plan.swap !== swap || plan.level !== level))
       throw new Error('Confirmação expirada. Simule novamente.');
+    const selected = level === 0 ? plan.result : { ...plan.result,
+      heroes: plan.result.heroes.map((hero, index) => ({ ...hero, target: choice.targets[index] })) };
+    const { levels, ...gamePlan } = selected;
     const applying = action === 'apply';
     if (applying) {
       this.skillPlans.delete(id);
@@ -173,20 +194,92 @@ export class FuryMonitor {
     }
     try {
       if (applying) await this.waitForAccount(id, page);
-      const response = await evaluatePage(page, skillsExpression(nickname, { action, plan: plan.result, swap }),
+      const response = await evaluatePage(page, skillsExpression(nickname, { action, plan: gamePlan, swap }),
         { awaitPromise: true, timeout: applying ? 120000 : 15000 });
       if (applying) await this.logAction(id, 'skills', response?.ok ? 'ok' : 'interrompido',
         { build: plan.result.build, completed: response?.completed,
+          ...(plan.result.build === 'hunt-hybrid' && { phase: plan.result.referencePhase, perEpisode: plan.result.perEpisode, level }),
           ...response?.finances,
           ...(swap && { incoming: plan.result.suggestion.incoming, outgoing: plan.result.suggestion.outgoing }) });
       if (!response?.ok) throw new Error(response?.reason || 'Não foi possível confirmar a distribuição.');
-      if (applying) return response;
+      if (applying) {
+        const montage = plan.result.build === 'hunt-hybrid' ? null : legacyMontageFor(plan.result.build, huntMode(account));
+        if (montage != null) {
+          const switched = await evaluatePage(page, montageExpression(nickname, montage, account.legacyMontages),
+            { awaitPromise: true, timeout: 15000 });
+          if (!switched?.ok) throw new Error('Habilidades aplicadas. ' + (switched?.reason || 'Falha ao trocar a montagem.'));
+        }
+        return response;
+      }
       if (this.skillPlans.get(id) !== plan) throw new Error('A simulação mudou.');
       plan.swap = swap;
+      plan.level = level;
       plan.quote = randomUUID();
       return { ...response, quote: plan.quote };
     } finally {
       if (applying) this.legacyBusy.delete(id);
+    }
+  }
+  async prepareLegacyPoints(id, page, account) {
+    const nickname = account.gameNickname;
+    const unlocked = account.legacyMontages;
+    const read = async () => {
+      const result = await evaluatePage(page, legacyExpression(nickname, { readOnly: true, unlocked }), { awaitPromise: true });
+      if (!result?.ok) throw new Error(result?.reason || 'Legacy Board indisponível.');
+      return result.board;
+    };
+    this.legacyBusy.add(id);
+    const applied = [];
+    let original;
+    try {
+      await this.waitForAccount(id, page);
+      let board = await read();
+      original = board.montage;
+      if (original == null) return applied;
+      const plans = planFreeLegacy(board, account);
+      for (const plan of plans) {
+        if (this.eventPages.get(id) !== page) throw new Error('A sessão mudou durante a distribuição.');
+        const snapshot = await evaluatePage(page, legacyExpression(nickname, { board, unlocked }), { awaitPromise: true });
+        if (!snapshot?.ok) throw new Error(snapshot?.reason || 'O Legacy Board mudou.');
+        const { price, resetPrice, balance } = snapshot;
+        board = snapshot.board;
+        const saved = board.savedBoards.find(item => item.number === plan.number);
+        if (!saved && board.montage !== plan.number) throw new Error('A montagem deixou de estar disponível.');
+        const options = saved ? planDestination(board, saved, plan.target, price, balance) :
+          planRedistribution(board, plan.target, price, resetPrice, balance);
+        const { steps, cost, removed } = options.nodes;
+        if (cost || removed || steps.some(step => !['usar_montagem', 'acender_casa'].includes(step.tipo)))
+          throw new Error('A montagem mudou. A distribuição automática só pode usar pontos livres.');
+        const result = await evaluatePage(page, legacyExpression(nickname, {
+          board, unlocked, target: plan.target, steps, cost: 0, destination: plan.number,
+          price, resetPrice: options.reset.cost
+        }), { awaitPromise: true, timeout: 30000 });
+        if (!result?.ok) {
+          const reason = result?.reason || 'O jogo não confirmou a distribuição.';
+          await this.logAction(id, 'legacy', 'interrompido', { montage: plan.number + 1, reason });
+          throw new Error('Montagem ' + (plan.number + 1) + ' · ' + reason);
+        }
+        board = result.board;
+        applied.push({ montage: plan.number + 1, points: plan.points });
+        await this.logAction(id, 'legacy', 'ok', { method: 'Pontos livres · Montagem ' + (plan.number + 1),
+          points: plan.points });
+      }
+      return applied;
+    } finally {
+      try {
+        if (original != null && this.eventPages.get(id) === page) {
+          const current = await read();
+          if (current.montage !== original) {
+            const switched = await evaluatePage(page, montageExpression(nickname, original, unlocked),
+              { awaitPromise: true, timeout: 15000 });
+            if (!switched?.ok) throw new Error(switched?.reason || 'Falha ao restaurar a montagem original.');
+          }
+          const state = this.state(id);
+          if (state.identity) state.identity.legacy = current.montage === original ? current : await read();
+        }
+      } finally {
+        this.legacyBusy.delete(id);
+      }
     }
   }
   async waitForAccount(id, page) {
@@ -212,39 +305,58 @@ export class FuryMonitor {
     if (!plan || plan.simulation !== simulation || this.eventPages.get(id) !== plan.page)
       throw new Error('Simule novamente com a conta conectada.');
     plan.quote = null;
-    const snapshot = await evaluatePage(plan.page, legacyExpression(plan.nickname, { board: plan.board }), { awaitPromise: true });
+    const unlocked = this.store.get(id).legacyMontages;
+    const snapshot = await evaluatePage(plan.page, legacyExpression(plan.nickname, { board: plan.board, unlocked }), { awaitPromise: true });
     if (!snapshot?.ok) throw new Error(snapshot?.reason || 'Não foi possível consultar o tabuleiro.');
-    const options = planRedistribution(plan.board, plan.target, snapshot.price, snapshot.resetPrice, snapshot.balance);
+    await this.store.rememberLegacyMontages(id, snapshot.board);
+    if (this.legacyPlans.get(id) !== plan || this.eventPages.get(id) !== plan.page)
+      throw new Error('A simulação mudou. Confira os valores novamente.');
+    plan.board = snapshot.board;
+    const { price, resetPrice, balance } = snapshot;
+    const options = planRedistribution(plan.board, plan.target, price, resetPrice, balance);
+    const destinations = new Map([[plan.board.montage, options]]);
     if (plan.progress) {
       options.switchBoard = null;
       const { spent, resetCost, method } = plan.progress;
       options.savings = method === 'nodes' ? Math.max(0, resetCost - spent - options.nodes.cost) : 0;
+    } else {
+      for (const saved of plan.board.savedBoards ?? []) {
+        destinations.set(saved.number, planDestination(plan.board, saved, plan.target, price, balance));
+      }
     }
-    if (this.legacyPlans.get(id) !== plan) throw new Error('A simulação mudou. Confira os valores novamente.');
     const quote = randomUUID();
-    plan.quote = { quote, options };
-    const { balance, price, savings, reset, nodes } = options;
-    return { quote, balance, price, savings, previousSpend: plan.progress?.spent,
-      montage: plan.board.montage, switchBoard: options.switchBoard && { number: options.switchBoard.number, cost: 0 },
+    plan.quote = { quote, destinations };
+    const summary = ({ savings, reset, nodes, switchBoard }) => ({
+      savings, switchBoard: switchBoard && { number: switchBoard.number, cost: 0 },
       reset: { cost: reset.cost, removed: reset.removed, added: reset.added },
-      nodes: { cost: nodes.cost, removed: nodes.removed, added: nodes.added } };
+      nodes: { cost: nodes.cost, removed: nodes.removed, added: nodes.added }
+    });
+    return { quote, balance, price, previousSpend: plan.progress?.spent, montage: plan.board.montage,
+      ...summary(options), destinations: [...destinations].map(([number, choice]) => ({ number, ...summary(choice) })) };
   }
-  async applyLegacy(id, quote, method) {
+  async applyLegacy(id, quote, method, montage, confirmedCost) {
     const plan = this.legacyPlans.get(id);
     if (!plan?.quote || plan.quote.quote !== quote || !['nodes', 'reset', 'switchBoard'].includes(method) ||
         this.eventPages.get(id) !== plan.page || this.removing.has(id) || this.legacyBusy.has(id) || this.busy.has('open:' + id))
       throw new Error('Confirmação inválida ou expirada. Confira a simulação.');
-    const { options } = plan.quote;
+    const destination = montage === undefined ? plan.board.montage : montage;
+    const options = plan.quote.destinations.get(destination);
+    if (!options) throw new Error('Montagem indisponível. Confira a simulação.');
     const choice = options[method];
     if (plan.progress && method === 'reset') throw new Error('A continuação usa apenas os nós restantes.');
+    if (choice && method === 'switchBoard' && montage !== undefined && choice.number !== montage)
+      throw new Error('A montagem escolhida diverge da confirmação.');
     if (!choice || (method !== 'switchBoard' && !choice.removed && !choice.added) || (method === 'reset' && !choice.removed))
       throw new Error('Não há alterações para aplicar.');
     if (choice.cost > options.balance) throw new Error('Saldo de gold insuficiente.');
+    if (choice.cost > 0 && confirmedCost !== choice.cost)
+      throw new Error('Confirme o gasto de gold antes de aplicar a distribuição.');
     this.legacyPlans.delete(id);
     this.legacyBusy.add(id);
     try {
       await this.waitForAccount(id, plan.page);
       const request = { board: plan.board, target: plan.target, steps: choice.steps, cost: choice.cost,
+        unlocked: this.store.get(id).legacyMontages, destination: method === 'switchBoard' ? choice.number : destination,
         price: options.price, resetPrice: options.reset.cost };
       let result;
       try {
@@ -256,6 +368,7 @@ export class FuryMonitor {
       if (result?.board && state.identity) state.identity.legacy = result.board;
       const details = { method: method === 'switchBoard' ? 'Montagem ' + (choice.number + 1) :
         method === 'nodes' ? 'Por nós' : 'Reset completo',
+        ...(request.destination != null && { montage: request.destination + 1 }),
         spent: Number.isFinite(result?.charged) ? { moedas: result.charged } : undefined,
         balance: result?.balance };
       if (!result?.ok) {
@@ -263,7 +376,7 @@ export class FuryMonitor {
         await this.logAction(id, 'legacy', 'interrompido', { ...details, reason });
         const progress = result?.completed === 1 ? '1 alteração confirmada. ' :
           result?.completed ? result.completed + ' alterações confirmadas. ' : '';
-        if (!result?.completed || !result.board || result.board.montage !== plan.board.montage)
+        if (!result?.completed || !result.board || result.board.montage !== request.destination)
           throw new Error(progress + reason);
         // Keep the original target, but invalidate the consumed confirmation.
         // A continuation must be quoted against the newly confirmed board.
@@ -280,12 +393,29 @@ export class FuryMonitor {
         catch { throw new Error('Board aplicado. Falha ao gravar a economia no disco.'); }
       }
       await this.logAction(id, 'legacy', 'ok', { ...details, saved });
-      return { spent: (plan.progress?.spent ?? 0) + result.charged, saved, total };
+      return { spent: (plan.progress?.spent ?? 0) + result.charged, saved, total,
+        ...(request.destination != null && { montage: request.destination + 1 }) };
     } finally {
       this.legacyBusy.delete(id);
       void this.tick(id);
     }
   }
+  async compareForge(id, request) {
+    const account = this.store.get(id);
+    const nickname = account.gameNickname || this.state(id).identity?.nickname;
+    if (!nickname) throw new Error('Conecte a conta para comparar com o equipamento atual.');
+    const input = { itemId: typeof request?.itemId === 'string' ? request.itemId.slice(0, 120) : '',
+      power: request?.power, current: request?.current, target: request?.target };
+    if (!Number.isFinite(input.power) || input.power <= 0 || !Number.isSafeInteger(input.current) ||
+        !Number.isSafeInteger(input.target)) throw new Error('Dados de simulação inválidos.');
+    for (const page of await findProfilePages(this.profile(id), account.browser)) {
+      const result = await evaluatePage(page, forgeComparisonExpression(nickname, input), { timeout: 30000 });
+      if (result?.ok) return result;
+      if (result?.reason && result.reason !== 'Conta indisponível.') throw new Error(result.reason);
+    }
+    throw new Error('Sessão do jogo indisponível.');
+  }
+
   async searchLoot(id, request) {
     const account = this.store.get(id);
     const nickname = account.gameNickname || this.state(id).identity?.nickname;
@@ -304,14 +434,27 @@ export class FuryMonitor {
     if (request?.grades === true) return { ok: true, grades: gradeCatalog() };
     throw new Error('Sessão ou catálogo do jogo indisponível.');
   }
+
   async collectClears(id, page, nickname) {
-    if (!this.history || !nickname || this.historyBusy.has(id)) return;
+    if (!this.history || !nickname || this.removing.has(id)) return;
+    if (this.historyBusy.has(id)) {
+      this.historyPending.add(id);
+      return;
+    }
     this.historyBusy.add(id);
     try {
-      const batch = await evaluatePage(page, clearHistoryExpression('peek', nickname));
+      const binding = await this.background.observeHistory(page, () => {
+        if (this.eventPages.get(id) === page) void this.collectClears(id, page, nickname);
+      });
+      const read = expression => binding ? this.background.evaluate(page, expression) : evaluatePage(page, expression);
+      const batch = await read(clearHistoryExpression('peek', nickname, null, binding));
+      const state = this.state(id);
+      if (batch?.improvement && state.identity) {
+        state.identity.improvement = batch.improvement;
+        await this.recordImprovement(id, state.identity);
+      }
       if (!batch?.entries?.length) return;
       await this.history.add(id, batch.entries);
-      const state = this.state(id);
       for (const entry of batch.entries) {
         if (entry.action === 'legendary_drop' &&
             (state.legendarySession !== batch.session || entry.seq > (state.legendarySequence ?? 0))) {
@@ -320,12 +463,16 @@ export class FuryMonitor {
           state.legendaryAlerts = (state.legendaryAlerts || 0) + 1;
         }
       }
-      await evaluatePage(page, clearHistoryExpression('ack', nickname, {
+      await read(clearHistoryExpression('ack', nickname, {
         session: batch.session, seq: batch.entries.at(-1).seq
       }));
       this.state(id).historyError = null;
     } catch (error) { this.state(id).historyError = 'Falha ao registrar clears: ' + error.message; }
-    finally { this.historyBusy.delete(id); }
+    finally {
+      this.historyBusy.delete(id);
+      if (this.historyPending.delete(id) && this.eventPages.get(id) === page)
+        void this.collectClears(id, page, nickname);
+    }
   }
   resetBags(id) { this.bagCycles.delete(id); }
   async recordBlessing(id, state, key, result) {
@@ -372,7 +519,7 @@ export class FuryMonitor {
         delete cycle.retryOpen;
       }
       const step = nextBagStep(cycle, inventory, account.bagThreshold ?? DEFAULT_BAG_THRESHOLD, mode,
-        !!upgrade || !!state.farmImprovement,
+        !!upgrade || farmImprovementEnabled(account),
         fillPercent);
       state.bags = { status: step.status, count: inventory.count ?? null, ...counts };
       if (step.action === 'advance') {
@@ -450,11 +597,14 @@ export class FuryMonitor {
     const selections = account.tierEnabled && !this.removing.has(id) ? account.tierSelections : [];
     const mode = huntMode(account);
     const farm = farmImprovementEnabled(account);
-    const clearPhase = account.clearPhase ?? 'latest';
-    const upgrade = this.removing.has(id) ? null : mode === 'upgrade' ? account.upgrade : farm ? { farmMode: mode, clearPhase } : null;
     const blessings = this.removing.has(id) ? [] : [['owl', 'xp'], ['clover', 'sorte'], ['mill', 'po']]
       .filter(([key]) => account[key + 'Enabled'] === true);
-    const settings = { selections, blessings, clearPhase, reset, attempts: account.tierAttempts || [],
+    const farming = ['exp', 'gold'].includes(mode);
+    const renewBlessings = !farm && farming && blessings.length > 0;
+    const clearPhase = renewBlessings ? 'won' : account.clearPhase ?? 'latest';
+    const upgrade = this.removing.has(id) ? null : mode === 'upgrade' ? account.upgrade :
+      farming ? { farmMode: mode, clearPhase, renewBlessings, blessings, prepareFarm: true, improvement: farm } : null;
+    const settings = { selections, blessings, clearPhase, renewBlessings, farmOnly: !farm && farming, reset, attempts: account.tierAttempts || [],
       enabled: account.furyEnabled && !this.removing.has(id),
       raidEnabled: account.raidEnabled && !this.removing.has(id),
       mode: account.furyMode || 'all', nickname: state.identity?.nickname?.toLowerCase() };
@@ -465,7 +615,7 @@ export class FuryMonitor {
         settings.attempts = account.tierAttempts || [];
       }
       if (upgrade || state.hunt?.mode === 'upgrade' || state.farmImprovement) {
-        const status = await evaluatePage(page, upgradeWatcherExpression(upgrade, settings.nickname))
+        const status = await evaluatePage(page, upgradeWatcherExpression(upgrade && { ...upgrade, saveRevision: account.upgradeRevision, unlocked: account.legacyMontages || [] }, settings.nickname))
           .catch(error => upgrade?.farmMode ? { active: true, status: error.message } : 'Melhoria · ' + error.message);
         if (upgrade?.farmMode) {
           state.farmImprovement = { active: status?.active, status: status?.status };
@@ -483,7 +633,8 @@ export class FuryMonitor {
         await this.recordBlessing(id, state, purchase.key, purchase);
       state.raidStatus = settings.raidEnabled ? result.raidStatus : null;
       for (const entry of result.raidResults) {
-        await this.logAction(id, 'raid', entry.confirmed ? 'confirmada' : 'sem confirmação', { raid: entry.id });
+        if (!entry.logged)
+          await this.logAction(id, 'raid', entry.confirmed ? 'confirmada' : 'sem confirmação', { raid: entry.id });
       }
       if (selections?.length) {
         state.tier = { ...state.tier, status: result.tierStatus || 'Aguardando equipamento.' };
@@ -506,8 +657,8 @@ export class FuryMonitor {
         if (action.ok) {
           state.clicks++;
           state.lastClick = action.at;
-          await this.logAction(id, 'fury');
-        } else {
+          if (!action.logged) await this.logAction(id, 'fury');
+        } else if (!action.logged) {
           await this.logAction(id, 'fury', 'incerto', { reason: action.reason });
         }
       }
@@ -642,7 +793,7 @@ export class FuryMonitor {
       const { pages, connected } = await inspectProfileTargets(this.profile(id), account.browser);
       let page, identity, mapping;
       for (const candidate of pages) {
-        const telemetry = await evaluatePage(candidate, gameTelemetryExpression).catch(() => null);
+        const telemetry = await evaluatePage(candidate, gameTelemetryExpression(account.legacyMontages)).catch(() => null);
         const result = telemetry?.identity;
         if (!result?.connected || !result.nickname) continue;
         if (account.gameNickname && result.nickname.toLowerCase() !== account.gameNickname.toLowerCase()) continue;

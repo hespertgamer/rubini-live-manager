@@ -81,7 +81,26 @@ export const offlineBoard = {
 
 export const legacyAdjacent = (a, b) => Math.max(Math.abs(a.x - b.x), Math.abs(a.y - b.y)) === 1;
 
-export function readLegacy(game) {
+export function legacyLayout(board, ids) {
+  if (!Array.isArray(ids) || new Set(ids).size !== ids.length) throw new Error('Mapa inválido.');
+  const remaining = new Set(board.tiles.filter(tile => ids.includes(tile.id)));
+  if (remaining.size !== ids.length) throw new Error('Mapa inválido.');
+  const reached = [board.center], order = [];
+  for (const node of reached) {
+    for (const tile of remaining) {
+      if (!legacyAdjacent(node, tile)) continue;
+      remaining.delete(tile);
+      reached.push(tile);
+      order.push(tile);
+    }
+  }
+  const spent = order.reduce((sum, tile) => sum + tile.cost, 0);
+  if (remaining.size || spent > (board.points ?? board.limit)) throw new Error('Mapa desconectado ou sem pontos suficientes.');
+  return { order: order.map(tile => tile.id), spent, totals: legacyTotals(board, order),
+    maxima: legacyTotals(board, board.tiles), optimal: false, manual: true };
+}
+
+export function readLegacy(game, unlocked = []) {
   const board = game?.v?.legacy;
   if (!board?.casas?.length || !Number.isSafeInteger(board.pontos_ganhos) ||
       !Number.isSafeInteger(board.pontos_livres)) return null;
@@ -91,7 +110,7 @@ export function readLegacy(game) {
   const active = montages?.filter(m => m.em_uso);
   if (active && active.length !== 1) return null;
   return {
-    ...(active && { montage: active[0].n, savedBoards: montages.filter(m => m.pode && !m.em_uso)
+    ...(active && { montage: active[0].n, savedBoards: montages.filter(m => !m.em_uso && (unlocked.includes(m.n) || m.pode))
       .map(m => ({ number: m.n, tiles: [...m.casas] })) }),
     points: board.pontos_ganhos, free: board.pontos_livres,
     center: board.centro, cap: board.teto_de_forca,

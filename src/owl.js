@@ -1,6 +1,15 @@
 import { sustain } from './skills.js';
 import { spendingSnapshot, spendingResult } from './spending.js';
 
+// Require both the raw and visible timers to agree before leaving the farm.
+export function allBlessingsExpired(game) {
+  const list = game?.v?.bencaos?.lista;
+  const timers = game?.e?.bencaos;
+  return Array.isArray(list) && ['xp', 'sorte', 'po'].every(id =>
+    timers?.[id] === 0 && list.find(item => item.id === id)?.resta_s === 0) &&
+    list.every(item => item.resta_s === 0 && timers?.[item.id] === 0);
+}
+
 export function hasSustain(game) {
   const lineup = game.v?.em_campo;
   return lineup?.length === 3 && Object.entries(sustain).every(([hero, target]) =>
@@ -51,7 +60,7 @@ export async function buyAfterClear(watcher, cycle, key, id, frame) {
   watcher.purchasePending = true;
   const before = cycle.game.e.bencaos?.[id];
   const history = window.__rubiniClearHistory;
-  const pending = { game: cycle.game, key, id, started: Date.now(),
+  const pending = { game: cycle.game, key, id, renewal: cycle.renewal, started: Date.now(),
     before: { seconds: before, duration: cycle.game.v.bencaos?.dura_s },
     server: frame.contentWindow.SITE?.servidorDoJogo === true, syncCount: history?.syncCount ?? 0 };
   try {

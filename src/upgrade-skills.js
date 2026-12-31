@@ -1,3 +1,5 @@
+import { legacyMontageFor, switchLegacyMontage } from './legacy-montage.js';
+
 export function huntSkillKey(game, state, build) {
   const lineup = game.v.em_campo;
   // Farm damage depends on the party and equipment, while defense uses the phase duration.
@@ -11,6 +13,27 @@ export function updateHuntSkills(watcher, cycle, frame, build, destination) {
   // XP and Gold use only Hunt Dano and Sustain during the improvement cycle.
   if (['exp', 'gold'].includes(cycle.settings.farmMode) && !['hunt-damage', 'sustain'].includes(build)) return false;
   const { game } = cycle;
+  const montage = legacyMontageFor(build, cycle.settings.farmMode || 'upgrade');
+  const correctMontage = game.v.legacy?.montagens?.some(item => item.n === montage && item.em_uso);
+  if (!correctMontage) {
+    if (cycle.montageBusy || cycle.montageRetryAt > Date.now()) return false;
+    const valid = () => window.__rubiniUpgrade === watcher && watcher.upgradeCycle === cycle &&
+      frame.contentWindow.RI.jogo === game && !game.parado && Date.now() < watcher.expires &&
+      window.SITE?.estadoDaSessao?.()?.nick?.trim().toLowerCase() === watcher.nickname;
+    if (!game.v.legacy?.montagens) {
+      cycle.skillError = 'Legacy Board indisponível.';
+      return false;
+    }
+    cycle.montageBusy = true;
+    watcher.skillPending = true;
+    switchLegacyMontage(game, montage, watcher.upgrade.unlocked, valid).then(result => {
+      if (!result.ok) throw new Error(result.reason);
+    }).catch(error => {
+      cycle.skillError = error.message;
+      cycle.montageRetryAt = Date.now() + 10000;
+    }).finally(() => { cycle.montageBusy = false; watcher.skillPending = false; });
+    return false;
+  }
   const motor = frame.contentWindow.MotorRubiniIdle;
   if (!motor?.visao || !motor?.juntaOTime || !motor?.timeDe) return !game.N?.arvore?.nos;
   const now = Date.now();
@@ -25,7 +48,7 @@ export function updateHuntSkills(watcher, cycle, frame, build, destination) {
     frame.contentWindow.RI.jogo === game && !game.parado && Date.now() < watcher.expires &&
     window.SITE?.estadoDaSessao?.()?.nick?.trim().toLowerCase() === watcher.nickname;
   const active = () => current() && cycle.skillBuild === build && (cycle.settings.farmMode
-    ? cycle.phase != null && (build === 'sustain' ? !cycle.returning : cycle.returning)
+    ? build === 'sustain' ? cycle.phase != null && !cycle.returning : cycle.returning || (cycle.phase == null && cycle.preparing)
     : build === 'hunt-defense' ? cycle.collecting && cycle.drop == null : cycle.phase == null);
   const cache = cycle.skillPlans ||= new Map();
   const key = huntSkillKey(game, game.e, build);
@@ -54,6 +77,7 @@ export function updateHuntSkills(watcher, cycle, frame, build, destination) {
           signature: partySignature(game.e, plan.lineup)
         } }, active);
         if (!result.ok && active()) throw new Error(result.reason);
+        if (result.ok) cycle.pendingSkillLog = build;
       } finally {
         watcher.skillPending = false;
       }
@@ -65,6 +89,13 @@ export function updateHuntSkills(watcher, cycle, frame, build, destination) {
       return game.e.herois[item.hero].nos[name] === count &&
         (!nodes || nodes.filter(node => node.ligado).length === count);
     }));
+    if (cycle.skillReady && cycle.pendingSkillLog === build) {
+      const history = window.__rubiniClearHistory;
+      if (history?.game === game) {
+        history.recordAction?.('skills', 'confirmada', { build });
+        cycle.pendingSkillLog = null;
+      }
+    }
     if (!cycle.skillReady || build !== 'hunt-damage' || cycle.settings.farmMode) return;
     // Prepare the defense tree with the destination gear on a detached state.
     const state = JSON.parse(JSON.stringify(game.e));

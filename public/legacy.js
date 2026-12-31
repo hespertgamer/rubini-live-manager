@@ -23,7 +23,7 @@ async function confirmLegacy(route, simulation, accountName) {
   const title = el('h2', 'Aplicar Legacy Board · ' + accountName);
   title.id = 'legacy-apply-title';
   const balance = el('p', 'Saldo disponível · ' + legacyGold(data.balance));
-  const savings = el('p', 'Economia por nós · ' + legacyGold(data.savings), 'legacy-saving');
+  const savings = el('p', '', 'legacy-saving');
   const price = el('p', 'Custo por nó removido · ' + legacyGold(data.price));
   const options = el('div', null, 'legacy-methods');
   const status = el('p');
@@ -33,50 +33,101 @@ async function confirmLegacy(route, simulation, accountName) {
   const confirm = el('button', 'Confirmar e aplicar');
   actions.append(cancel, confirm);
   const continuing = data.previousSpend != null;
-  const methods = continuing ? { nodes: 'Continuar por nós' } : { nodes: 'Redistribuir por nós', reset: 'Reset completo' };
-  if (data.montage != null) title.textContent += ' · Montagem ' + (data.montage + 1);
-  if (data.switchBoard) methods.switchBoard = 'Usar montagem ' + (data.switchBoard.number + 1);
-  if (continuing) balance.textContent += ' · Já pago nesta distribuição · ' + legacyGold(data.previousSpend);
-  let method;
-  for (const [key, name] of Object.entries(methods)) {
-    const option = data[key];
-    const label = el('label');
-    const input = el('input');
-    input.type = 'radio';
-    input.name = 'legacy-method';
-    input.disabled = option.cost > data.balance || (key === 'reset' && !option.removed);
-    const content = el('div');
-    const detail = key === 'switchBoard' ? 'Tabuleiro salvo com as mesmas casas da simulação' :
-      option.removed + (option.removed === 1 ? ' nó removido' : ' nós removidos') +
-      ' · ' + option.added + (option.added === 1 ? ' nó aceso' : ' nós acesos');
-    content.append(el('strong', name), el('p', detail));
-    if (input.disabled) content.append(el('p', option.cost > data.balance ? 'Saldo insuficiente' : 'Nenhum nó para resetar'));
-    const cost = el('strong', legacyGold(option.cost));
-    label.append(input, content, cost);
-    options.append(label);
-    input.onchange = () => { method = key; };
-    if (!input.disabled && (!method || option.cost < data[method].cost || key === 'switchBoard')) {
-      method = key;
-      input.checked = true;
+  const destinations = data.destinations;
+  const picker = el('label', 'Em qual montagem aplicar? ', 'legacy-destination');
+  const select = el('select');
+  picker.append(select);
+  let destination, method;
+  function showMethods(choice, selectedMethod) {
+    destination = choice;
+    method = undefined;
+    options.replaceChildren();
+    savings.textContent = status.textContent = '';
+    confirm.disabled = true;
+    price.hidden = !choice;
+    if (!choice) return;
+    const unchanged = !choice.nodes.removed && !choice.nodes.added;
+    let methods = continuing ? { nodes: 'Continuar por nós' } :
+      { nodes: 'Redistribuir por nós', reset: 'Reset completo' };
+    if (unchanged && choice.switchBoard) {
+      methods = { switchBoard: 'Usar montagem ' + (choice.number + 1) };
+    } else if (unchanged) {
+      status.textContent = 'Esta montagem já corresponde à simulação.';
+      return;
     }
+    const switching = choice.number !== data.montage;
+    if (switching) status.textContent = 'A montagem ' + (choice.number + 1) + ' ficará ativa. A troca é gratuita.';
+    if (!unchanged) savings.textContent = 'Economia por nós · ' + legacyGold(choice.savings);
+    for (const [key, name] of Object.entries(methods)) {
+      const option = choice[key];
+      const label = el('label');
+      const input = el('input');
+      input.type = 'radio';
+      input.name = 'legacy-method';
+      input.disabled = option.cost > data.balance || (key === 'reset' && !option.removed);
+      const content = el('div');
+      const detail = key === 'switchBoard' ? 'Tabuleiro salvo com as mesmas casas da simulação' :
+        option.removed + (option.removed === 1 ? ' nó removido' : ' nós removidos') +
+        ' · ' + option.added + (option.added === 1 ? ' nó aceso' : ' nós acesos');
+      content.append(el('strong', name), el('p', detail));
+      if (input.disabled) content.append(el('p', option.cost > data.balance ? 'Saldo insuficiente' : 'Nenhum nó para resetar'));
+      label.append(input, content, el('strong', legacyGold(option.cost)));
+      options.append(label);
+      input.onchange = () => { method = key; };
+      if (!input.disabled && (selectedMethod ? key === selectedMethod : !method || option.cost < choice[method].cost)) {
+        method = key;
+        input.checked = true;
+      }
+    }
+    confirm.disabled = !method;
+    if (!method) status.textContent = 'Saldo insuficiente para aplicar a distribuição.';
   }
-  const unchanged = !data.nodes.removed && !data.nodes.added;
-  confirm.disabled = !method || unchanged;
-  if (unchanged) status.textContent = 'O tabuleiro já corresponde à simulação.';
-  else if (!method) status.textContent = 'Saldo insuficiente para aplicar a distribuição.';
-  dialog.replaceChildren(title, balance, price, options, savings, status, actions);
+  if (continuing) balance.textContent += ' · Já pago nesta distribuição · ' + legacyGold(data.previousSpend);
+  if (destinations.length > 1) {
+    const placeholder = el('option', 'Selecione a montagem');
+    placeholder.value = '';
+    select.append(placeholder);
+    for (const choice of destinations.sort((a, b) => a.number - b.number)) {
+      const option = el('option', 'Montagem ' + (choice.number + 1) + (choice.number === data.montage ? ' · em uso' : ''));
+      option.value = String(choice.number);
+      select.append(option);
+    }
+    select.onchange = () => showMethods(destinations.find(choice => String(choice.number) === select.value));
+    showMethods();
+  } else {
+    picker.hidden = true;
+    if (data.montage != null) title.textContent += ' · Montagem ' + (data.montage + 1);
+    showMethods(destinations[0]);
+  }
+  dialog.replaceChildren(title, balance, picker, price, options, savings, status, actions);
   cancel.onclick = () => dialog.close();
   dialog.oncancel = event => { if (cancel.disabled) event.preventDefault(); };
   return new Promise((resolve, reject) => {
     dialog.onclose = () => resolve(null);
     confirm.onclick = async () => {
-      cancel.disabled = confirm.disabled = true;
+      if (confirm.disabled || !method || !destination) return;
+      const choice = destination[method];
+      const request = { action: 'apply', quote: data.quote, method, montage: destination.number };
+      cancel.disabled = confirm.disabled = select.disabled = true;
       for (const input of options.querySelectorAll('input')) input.disabled = true;
-      status.textContent = 'Aplicando a distribuição…';
       try {
-        resolve(await api(route, { action: 'apply', quote: data.quote, method }));
-      } catch (error) { reject(error); }
-      finally { dialog.close(); }
+        if (choice.cost > 0) {
+          const operation = method === 'reset' ? 'Reset completo' : 'Redistribuição por nós';
+          const message = 'Confirmar gasto de ' + legacyGold(choice.cost) + ' em ' + accountName + '? ' +
+            operation + ' · Montagem ' + (destination.number + 1) + ' · Saldo após a aplicação ' +
+            legacyGold(data.balance - choice.cost) + '.';
+          if (!await ask(message)) {
+            cancel.disabled = select.disabled = false;
+            showMethods(destination, method);
+            status.textContent = 'Gasto cancelado. Escolha como aplicar ou feche esta janela.';
+            return;
+          }
+          request.confirmedCost = choice.cost;
+        }
+        status.textContent = 'Aplicando a distribuição…';
+        resolve(await api(route, request));
+        dialog.close();
+      } catch (error) { reject(error); dialog.close(); }
     };
     dialog.showModal();
   });
@@ -114,7 +165,78 @@ function legacyPanel(account) {
   suggest.hidden = true;
   preferences.append(saveStatus, retry, suggest);
   actions.append(simulate, message);
-  panel.append(heading, receipt, resume, budget, help, choices, preferences, actions, output);
+  const presets = el('div', null, 'legacy-budget');
+  const presetLabel = el('label', 'Distribuição');
+  const preset = el('select');
+  for (const [key, name] of Object.entries({ custom: 'Personalizada', xp: 'XP', gold: 'Gold', boss: 'Boss e Sustain' })) {
+    const option = el('option', name);
+    option.value = key;
+    preset.append(option);
+  }
+  preset.value = view.preset || 'custom';
+  presetLabel.append(preset);
+  presets.append(presetLabel);
+  const hint = el('p');
+  const resetPreset = el('button', 'Resetar para sugestão', 'secondary');
+  resetPreset.hidden = true;
+  presets.append(resetPreset);
+  panel.append(heading, receipt, resume, presets, budget, hint, help, choices, preferences, actions, output);
+  function updatePreset() {
+    const custom = !view.preset;
+    help.hidden = preferences.hidden = !custom;
+    choices.hidden = false;
+    resetPreset.hidden = custom;
+    const notes = {
+      xp: 'Extras · Chance de item com slot e Baú.',
+      gold: 'Extras · Moedas, duas bags, loot de valor e Baú.',
+      boss: 'Extras · Redução do tempo caído, velocidade de andar e Mystic Dust.'
+    };
+    hint.textContent = custom ? '' : 'Os pontos restantes são distribuídos conforme a montagem. ' + notes[view.preset];
+    hint.hidden = custom;
+    if (board) showBoard(board, true);
+  }
+  let presetLoad = 0, loadingPreset = false;
+  async function loadPreset(reset = false) {
+    const key = view.preset;
+    const load = ++presetLoad;
+    if (!key) {
+      loadingPreset = false;
+      view.priorities = structuredClone(account.legacyPriorities ?? [[], [], [], []]);
+      updatePreset();
+      return;
+    }
+    choices.hidden = true;
+    loadingPreset = true;
+    simulate.disabled = true;
+    resetPreset.disabled = true;
+    try {
+      const defaults = await api(route, { action: 'presetDefaults', preset: key });
+      if (load !== presetLoad) return;
+      view.priorities = structuredClone(reset ? defaults : account.legacyPresets?.[key] ?? defaults);
+      if (reset) {
+        const saved = await api(route, { action: 'presetSave', preset: key, groups: null });
+        account.legacyPresets = saved;
+        view.saveError = '';
+        saveStatus.textContent = 'Sugestão restaurada';
+      }
+      updatePreset();
+    } catch (error) {
+      message.textContent = error.message;
+    } finally {
+      if (load === presetLoad) {
+        loadingPreset = false;
+        resetPreset.disabled = false;
+        if (board) simulate.disabled = !canSimulate();
+      }
+    }
+  }
+  resetPreset.onclick = () => loadPreset(true);
+  preset.onchange = () => {
+    view.preset = preset.value === 'custom' ? undefined : preset.value;
+    return loadPreset();
+  };
+  if (view.preset) void loadPreset();
+  else updatePreset();
   view.showSaveStatus = () => {
     retry.hidden = !view.saveError;
     saveStatus.className = view.saveError ? 'warning' : 'legacy-save-status';
@@ -138,25 +260,31 @@ function legacyPanel(account) {
     view.pending = true;
     if (view.saving) return;
     view.saving = true;
+    preset.disabled = resetPreset.disabled = true;
     view.saveError = '';
     view.showSaveStatus();
     try {
       while (view.pending) {
         view.pending = false;
         const priorities = structuredClone(view.priorities);
-        await api(route, { action: 'priorities', priorities });
+        const key = view.preset;
+        if (key) account.legacyPresets = await api(route, { action: 'presetSave', preset: key, groups: priorities });
+        else await api(route, { action: 'priorities', priorities });
       }
       view.saved = true;
     } catch (error) {
       view.saveError = 'Falha ao salvar as prioridades. ' + error.message;
     } finally {
       view.saving = false;
+      preset.disabled = resetPreset.disabled = false;
       view.showSaveStatus();
+      if (board) simulate.disabled = !canSimulate();
     }
   }
   let running = false, loading = false;
   function canSimulate() {
-    return !running && view.priorities.some(group => group.length) &&
+    const selected = view.preset ? view.priorities[0]?.length : view.priorities.some(group => group.length);
+    return !running && !loadingPreset && !view.saving && !view.saveError && selected &&
       (board.points != null || (view.points !== '' && Number.isInteger(Number(view.points)) &&
         Number(view.points) >= 0 && Number(view.points) <= board.limit));
   }
@@ -176,10 +304,10 @@ function legacyPanel(account) {
     const controls = [];
     for (const [index, group] of view.priorities.entries()) {
       const details = el('details');
-      details.open = index === 0 && !view.priorities.some(items => items.length);
+      details.open = !!view.preset || (index === 0 && !view.priorities.some(items => items.length));
       const summary = el('summary');
       const list = el('div', null, 'legacy-options');
-      const title = 'Prioridade ' + (index + 1);
+      const title = view.preset && index === 0 ? 'Bônus principais' : 'Prioridade ' + (index + 1);
       const selected = el('span');
       summary.append(el('strong', title), selected);
       details.append(summary, list);
@@ -197,6 +325,7 @@ function legacyPanel(account) {
           if (check.checked) group.push(stat);
           controls.forEach(refreshControl => refreshControl());
           invalidate();
+          simulate.disabled = true;
           return savePriorities();
         };
         controls.push(() => { check.checked = group.includes(stat); });
@@ -208,7 +337,8 @@ function legacyPanel(account) {
     }
     controls.forEach(refreshControl => refreshControl());
   }
-  function drawBoard(result) {
+  let layoutWrites = Promise.resolve(), layoutVersion = 0;
+  function drawBoard(result, onEdit) {
     const grid = el('div', null, 'legacy-grid');
     const details = el('p', 'Selecione uma casa para ver o bônus e o custo.');
     details.setAttribute('role', 'status');
@@ -225,7 +355,7 @@ function legacyPanel(account) {
       }
       const stat = Object.keys(tile.effects)[0];
       const step = steps.get(tile.id);
-      const kept = view.keep && tile.active;
+      const kept = !view.preset && view.keep && tile.active;
       const cell = el('button', null, 'legacy-cell');
       if (step) cell.classList.add('planned');
       if (kept) cell.classList.add('kept');
@@ -235,12 +365,16 @@ function legacyPanel(account) {
         ' · ' + tile.cost + (tile.cost === 1 ? ' ponto' : ' pontos') + ' · Linha ' + (y + 1) + ', coluna ' + (x + 1);
       cell.title = text;
       cell.setAttribute('aria-label', text);
-      cell.onclick = () => { details.textContent = text; };
+      cell.onclick = () => {
+        details.textContent = text;
+        if (onEdit) onEdit(tile.id, details);
+      };
       cell.append(el('span', legacyStats[stat]?.[1] || stat), el('small', legacyValue(stat, tile.effects[stat])));
       if (step) cell.append(el('b', String(step)));
       grid.append(cell);
     }
     const boardPanel = el('div', null, 'legacy-board');
+    if (onEdit) boardPanel.append(el('p', 'Clique nas casas para adicionar ou remover bônus.'));
     boardPanel.append(grid, details);
     return boardPanel;
   }
@@ -258,7 +392,8 @@ function legacyPanel(account) {
       } else {
         resume.hidden = true;
         receipt.className = 'legacy-receipt';
-        receipt.textContent = 'Distribuição aplicada · ' + legacyGold(applied.spent) + ' gastos · ' +
+        receipt.textContent = 'Distribuição aplicada' + (applied.montage ? ' · Montagem ' + applied.montage : '') +
+          ' · ' + legacyGold(applied.spent) + ' gastos · ' +
           legacyGold(applied.saved) + ' poupados nesta aplicação';
         savings.textContent = 'Economia acumulada · ' + legacyGold(applied.total);
       }
@@ -289,28 +424,71 @@ function legacyPanel(account) {
     for (const tile of board.tiles.filter(tile => tile.active)) {
       for (const [stat, value] of Object.entries(tile.effects)) current[stat] = (current[stat] || 0) + value;
     }
-    const requested = view.priorities.flat();
-    const extras = Object.keys(result.maxima).filter(stat => !requested.includes(stat) && (result.totals[stat] || current[stat]));
+    const priorities = result.priorities || view.priorities;
+    const requested = result.requested || (view.preset ? view.priorities[0] : priorities.flat());
+    const extras = Object.keys(result.maxima).filter(stat => !requested.includes(stat) && result.totals[stat]);
     for (const stat of [...requested, ...extras]) {
       const row = el('tr');
-      const priority = view.priorities.findIndex(group => group.includes(stat));
+      const priority = priorities.findIndex(group => group.includes(stat));
       const name = legacyStats[stat]?.[0] || stat;
-      row.append(el('td', (priority >= 0 ? 'P' + (priority + 1) + ' · ' : '') + name));
+      const prefix = priority >= 0 ? 'P' + (priority + 1) + ' · ' : '';
+      const automatic = !!view.preset && !requested.includes(stat) && !!result.totals[stat];
+      row.append(el('td', prefix + name + (automatic ? ' *' : '')));
       if (board.points != null) row.append(el('td', legacyValue(stat, Math.min(current[stat] || 0, result.maxima[stat]))));
       row.append(el('td', legacyValue(stat, result.totals[stat] || 0)), el('td', legacyValue(stat, result.maxima[stat])));
       comparison.append(row);
     }
-    const instructions = el('p', 'Siga os números das casas a partir do centro.' + (view.keep
+    const instructions = el('p', 'Siga os números das casas a partir do centro.' + (!view.preset && view.keep
       ? ' As casas verdes já estão acesas.'
-      : board.points > board.free ? ' Refazer o tabuleiro no jogo custa moedas.' : ''));
+      : board.points != null ? ' Confira o custo da montagem escolhida em Aplicar.' : ''));
     const layout = el('div', null, 'legacy-layout');
-    layout.append(drawBoard(result), comparison);
+    const right = el('div');
+    right.append(comparison);
+    if (view.preset) {
+      const automaticPoints = board.tiles.filter(tile => result.order.includes(tile.id) &&
+        Object.keys(tile.effects).every(stat => !requested.includes(stat)))
+        .reduce((sum, tile) => sum + tile.cost, 0);
+      right.append(el('p', '* ' + automaticPoints + ' pontos em bônus não escolhidos diretamente, incluindo casas de ligação.'));
+    }
+    const edit = view.preset ? (id, details) => {
+      const ids = new Set(result.order);
+      if (ids.has(id)) ids.delete(id);
+      else ids.add(id);
+      const reached = [board.center], remaining = new Set(board.tiles.filter(tile => ids.has(tile.id))), order = [];
+      for (const node of reached) for (const tile of remaining) {
+        if (Math.max(Math.abs(node.x - tile.x), Math.abs(node.y - tile.y)) !== 1) continue;
+        remaining.delete(tile);
+        reached.push(tile);
+        order.push(tile);
+      }
+      const spent = order.reduce((sum, tile) => sum + tile.cost, 0);
+      if (remaining.size || spent > total || (view.preset === 'boss' && order.some(tile => tile.effects.moedas))) {
+        details.textContent = 'A alteração desconecta o mapa, excede os pontos ou adiciona moedas ao Boss.';
+        return;
+      }
+      const totals = {};
+      for (const tile of order) for (const [stat, value] of Object.entries(tile.effects)) {
+        totals[stat] = (totals[stat] || 0) + value;
+      }
+      for (const stat of ['dano', 'vida']) if (stat in totals) totals[stat] = Math.min(board.cap, totals[stat]);
+      const next = { ...result, order: order.map(tile => tile.id), spent, totals, simulation: null, manual: true };
+      view.lastResult = next;
+      drawResult(next);
+      const version = ++layoutVersion;
+      const preset = view.preset;
+      layoutWrites = layoutWrites.catch(() => {}).then(() => api(route, { action: 'layoutSave', preset, ids: next.order }));
+      void layoutWrites.then(() => {
+        if (version === layoutVersion && view.preset === preset) return simulate.onclick();
+      }).catch(error => { message.textContent = 'Falha ao salvar o mapa. ' + error.message; });
+    } : null;
+    layout.append(drawBoard(result, edit), right);
     output.replaceChildren(summary, instructions, layout);
-    message.textContent = result.optimal ? 'Prioridades otimizadas' : 'Sugestão parcial · limite de tempo atingido';
+    message.textContent = result.manual ? 'Mapa personalizado salvo' : result.optimal ? (view.preset ? 'Distribuição simulada' : 'Prioridades otimizadas') :
+      'Sugestão parcial · limite de tempo atingido';
   }
-  function showBoard(next) {
-    const key = JSON.stringify(next);
-    if (signature === key) return;
+  function showBoard(next, force = false) {
+    const key = JSON.stringify({ ...next, savedBoards: undefined });
+    if (!force && signature === key) return;
     board = next;
     signature = key;
     budget.replaceChildren();
@@ -321,7 +499,8 @@ function legacyPanel(account) {
       keep.onchange = () => { view.keep = keep.checked; invalidate(); };
       const label = el('label');
       label.append(keep, document.createTextNode('Manter casas já acesas'));
-      budget.append(el('strong', board.points + ' pontos da conta · ' + board.free + ' livres'), label);
+      budget.append(el('strong', board.points + ' pontos da conta · ' + board.free + ' livres'));
+      if (!view.preset) budget.append(label);
     } else {
       view.keep = false;
       const label = el('label', 'Pontos para simular');
@@ -338,7 +517,7 @@ function legacyPanel(account) {
     const available = new Set(board.tiles.flatMap(tile => Object.keys(tile.effects)));
     view.priorities = view.priorities.map(group => group.filter(stat => available.has(stat)));
     drawChoices();
-    const previousResult = view.resultKey === key && view.lastResult;
+    const previousResult = !force && view.resultKey === key && view.lastResult;
     invalidate();
     if (previousResult) {
       view.lastResult = previousResult;
@@ -346,19 +525,22 @@ function legacyPanel(account) {
     }
   }
   simulate.disabled = true;
-  simulate.onclick = async () => {
+  simulate.onclick = async event => {
     resume.hidden = true;
     receipt.textContent = '';
     const key = signature;
-    const options = { priorities: structuredClone(view.priorities), keep: view.keep, points: Number(view.points) };
+    const options = { priorities: structuredClone(view.priorities), keep: view.preset ? false : view.keep, points: Number(view.points),
+      preset: view.preset, fill: !!view.preset };
+    const version = layoutVersion;
     running = true;
     simulate.disabled = true;
     message.textContent = 'Calculando caminhos…';
     output.replaceChildren();
     try {
-      const result = await api(route, options);
-      if (key !== signature || JSON.stringify(options.priorities) !== JSON.stringify(view.priorities) ||
-          options.keep !== view.keep || options.points !== Number(view.points)) return;
+      const result = await api(route, { ...options, automatic: !!event });
+      if (key !== signature || version !== layoutVersion || options.preset !== view.preset ||
+          JSON.stringify(options.priorities) !== JSON.stringify(view.priorities) ||
+          (!view.preset && options.keep !== view.keep) || options.points !== Number(view.points)) return;
       view.resultKey = key;
       view.lastResult = result;
       drawResult(result);

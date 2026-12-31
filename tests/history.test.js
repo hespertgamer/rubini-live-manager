@@ -6,6 +6,44 @@ import path from 'node:path';
 import vm from 'node:vm';
 import { HistoryStore, clearHistoryExpression, HISTORY_LIMIT } from '../src/history.js';
 
+test('associa o clear às habilidades e à montagem quando a build permanece igual', () => {
+  const listeners = [];
+  const game = { N: { fases: { por_regiao: 10 }, arvore: { nos: { Knight: { muralha: [], lamina: [] } } } },
+    e: { herois: { Knight: { nos: { muralha: 8, lamina: 6 }, equip: [] } } },
+    v: { em_campo: ['Knight'], legacy: { montagens: [{ n: 2, em_uso: true, casas: [3, 1] }] } } };
+  const frame = { src: '/jogo/jogo.html', contentWindow: { RI: { jogo: game, ouvintesDeEvento: listeners } } };
+  let clock = 1000;
+  class Clock extends Date { static now() { return clock += 1000; } }
+  let sample;
+  const context = { URL, Date: Clock, Math, setTimeout: () => 1, clearTimeout() {},
+    setInterval: callback => { sample = callback; return 2; }, clearInterval() {},
+    window: { SITE: { estadoDaSessao: () => ({ logado: true, nick: 'Conta' }) } },
+    location: { origin: 'https://rubini.live', pathname: '/jogos/', href: 'https://rubini.live/jogos/' },
+    document: { querySelectorAll: () => [frame] } };
+  const peek = () => vm.runInNewContext(clearHistoryExpression('peek', 'Conta'), context);
+  peek();
+  const emit = (tipo, fase) => listeners[0]({ tipo, fase }, false, game);
+  game.e.fase = { atual: 171 };
+  game.e.luta = { vida: 95, vida_max: 100 };
+  game.v.golpe = { ativo_s: 1 };
+  emit('fase_trocou', 171);
+  sample();
+  game.v.golpe.ativo_s = 0;
+  game.e.luta.vida = 80;
+  sample();
+  emit('fase_vencida', 171);
+  const entry = peek().entries.at(-1);
+  const build = entry.build;
+  assert.equal(entry.combat.fury.min, 0.95);
+  assert.equal(entry.combat.cooldown.min, 0.8);
+  assert.equal(build.legacy.montage, 2);
+  assert.equal(build.skills.Knight.muralha, 8);
+  assert.deepEqual(Array.from(build.legacy.tiles), [1, 3]);
+  game.e.herois.Knight.nos.muralha = 7;
+  emit('fase_vencida', 171);
+  assert.equal(peek().entries.at(-1).build, undefined);
+});
+
 test('histórico persiste, deduplica, filtra e conta clears por fase', async () => {
   const dir = await mkdtemp(path.join(os.tmpdir(), 'rubini-history-'));
   try {
@@ -33,10 +71,14 @@ test('observa clears e só remove registros após confirmação', () => {
     window: { SITE: { estadoDaSessao: () => ({ logado: true, nick: 'Conta' }) } },
     location: { origin: 'https://rubini.live', pathname: '/jogos/', href: 'https://rubini.live/jogos/' },
     document: { querySelectorAll: () => [frame] } };
-  const run = (action, nick = 'Conta', ack = null) => vm.runInNewContext(clearHistoryExpression(action, nick, ack), context);
+  const notices = [];
+  context.notifyHistory = payload => notices.push(payload);
+  const run = (action, nick = 'Conta', ack = null) => vm.runInNewContext(
+    clearHistoryExpression(action, nick, ack, 'notifyHistory'), context);
   run('peek');
   for (const listener of listeners) listener({ tipo: 'fase_vencida', fase: 14, primeira_vez: true }, false, game);
   const batch = run('peek');
+  assert.deepEqual(notices, ['history']);
   assert.equal(batch.entries[0].episode, 2);
   assert.equal(batch.entries[0].stage, 4);
   assert.equal(run('peek', 'Outra'), null);
@@ -44,6 +86,7 @@ test('observa clears e só remove registros após confirmação', () => {
   assert.equal(run('peek').entries.length, 1);
   run('ack', 'Conta', { session: batch.session, seq: 1 });
   assert.equal(run('peek').entries.length, 0);
+  assert.deepEqual(notices, ['history']);
   game.N.bag = { melhora_garantida_depois_de: 18 };
   game.e = { bags_sem_melhora: 19 };
   listeners[0]({ tipo: 'bag', bag: { id: 20, fase: 116 } }, false, game);
