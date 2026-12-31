@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { captureWordFrame, gameWord, wordImage, wordReadIssue, LiveWord } from '../src/live-word.js';
+import { captureWordFrame, createReader, gameWord, readWord, wordImage, wordReadIssue, LiveWord } from '../src/live-word.js';
 import { wordHeader } from '../src/live-word-template.js';
 
 test('explica falhas de leitura e confiança insuficiente', () => {
@@ -27,6 +27,84 @@ test('registra identificação e erros sem repetir a mesma mensagem a cada quadr
   assert.equal(rows[2][3].confidence, 97);
 });
 import { PNG } from 'pngjs';
+import { Resvg } from '@resvg/resvg-js';
+
+function streamScene(left, top, scale = 1, camera = { x: 0, y: 0 }) {
+  const frame = new PNG({ width: 684, height: 385 });
+  const header = Buffer.from(wordHeader, 'base64');
+  for (let y = 0; y < frame.height; y++) for (let x = 0; x < frame.width; x++) {
+    const i = (y * frame.width + x) * 4;
+    const inCamera = camera.full === true ||
+      (x >= camera.x && x < camera.x + 130 && y >= camera.y && y < camera.y + 85);
+    frame.data.set(inCamera
+      ? [90 + (x + camera.x) % 90, 65 + (y + camera.y) % 100, 135, 255]
+      : [38, 48, 58, 255], i);
+    const px = Math.floor((x - left) / scale), py = Math.floor((y - top) / scale);
+    if (px < 0 || px >= 136 || py < 0 || py >= 35) continue;
+    frame.data.set([18, 18, 18, 255], i);
+    if (px >= 4 && px < 40 && py >= 2 && py < 10) {
+      const shade = header[(py - 2) * 36 + px - 4];
+      frame.data.set([shade, shade, shade, 255], i);
+    } else if (px >= 18 && px < 125 && py >= 17 && py <= 26 && px % 6 < 3) {
+      frame.data.set([235, 175, 42, 255], i);
+    }
+  }
+  return frame;
+}
+
+test('localiza e lê a palavra em 150 posições com câmera pequena e webcam em tela cheia', async () => {
+  const panel = PNG.sync.read(new Resvg('<svg xmlns="http://www.w3.org/2000/svg" width="136" height="35">' +
+    '<rect width="136" height="35" fill="#121212"/>' +
+    '<text x="18" y="27" font-family="Arial" font-weight="bold" font-size="15" fill="#ebaf2a">Golden Boots</text></svg>')
+    .render().asPng());
+  const reader = await createReader();
+  try {
+    for (const full of [false, true]) for (let row = 0; row < 10; row++) for (let col = 0; col < 15; col++) {
+      const left = Math.round(col * (684 - 136) / 14);
+      const top = Math.round(row * (385 - 35) / 9);
+      const camera = { x: Math.round((14 - col) * 554 / 14), y: Math.round((9 - row) * 300 / 9), full };
+      const frame = streamScene(left, top, 1, camera);
+      for (let y = 12; y < 35; y++) for (let x = 0; x < 136; x++) {
+        const src = (y * 136 + x) * 4, dst = ((top + y) * frame.width + left + x) * 4;
+        frame.data.set(panel.data.subarray(src, src + 4), dst);
+      }
+      let diagnostic;
+      const image = wordImage(frame, false, d => { diagnostic = d; });
+      const position = `painel ${left},${top} · câmera ${full ? 'tela cheia' : camera.x + ',' + camera.y}`;
+      assert.ok(image, position);
+      assert.equal(diagnostic.stage, 'painel');
+      assert.ok(Math.abs(diagnostic.left - left) <= 1 && Math.abs(diagnostic.top - top) <= 1, position);
+      assert.equal(await readWord(reader, image), 'Golden Boots', position);
+    }
+  } finally { await reader.terminate(); }
+});
+
+test('localiza a moldura em escalas diferentes perto das bordas', () => {
+  for (const scale of [0.7, 0.8, 0.9, 1.1, 1.25, 1.4, 1.5, 1.75, 2]) {
+    for (const [left, top] of [[3, 4], [Math.floor(684 - 136 * scale) - 3, Math.floor(385 - 35 * scale) - 3]]) {
+      let diagnostic;
+      const image = wordImage(streamScene(left, top, scale, { x: 550, y: 30 }), false, d => { diagnostic = d; });
+      assert.ok(image, `escala ${scale} em ${left},${top}: ${JSON.stringify(diagnostic)}`);
+      assert.ok(Math.abs(diagnostic.left - left) <= 2 && Math.abs(diagnostic.top - top) <= 2,
+        `localização em escala ${scale}: ${JSON.stringify(diagnostic)}`);
+    }
+  }
+});
+
+test('localiza no quadro BGRA de 1368 × 770 com a moldura à direita', () => {
+  const scene = streamScene(540, 250, 1, { x: 520, y: 40 });
+  const frame = { width: 1368, height: 770, data: Buffer.alloc(1368 * 770 * 4) };
+  for (let y = 0; y < frame.height; y++) for (let x = 0; x < frame.width; x++) {
+    const src = (Math.floor(y / 2) * scene.width + Math.floor(x / 2)) * 4;
+    const dst = (y * frame.width + x) * 4;
+    frame.data.set([scene.data[src + 2], scene.data[src + 1], scene.data[src], 255], dst);
+  }
+  let diagnostic;
+  assert.ok(wordImage(frame, true, d => { diagnostic = d; }));
+  assert.equal(diagnostic.left, 540);
+  assert.equal(diagnostic.top, 250);
+});
+
 
 test('localiza o painel em escala diferente e rejeita o mesmo painel sem palavra', () => {
   const frame = new PNG({ width: 684, height: 385 });

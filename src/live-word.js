@@ -15,39 +15,36 @@ export async function createReader() {
 }
 
 const header = Buffer.from(wordHeader, 'base64');
-// Sample contrasting edges in the title before comparing the entire header.
-const anchors = [];
-for (let y = 0; y < 8; y++) for (let x = 0; x < 34; x++) {
-  const i = y * 36 + x;
-  anchors.push({ x, y, value: header[i], contrast: Math.abs(header[i] - header[i + 2]) });
-}
-anchors.sort((a, b) => b.contrast - a.contrast);
-anchors.length = 16;
-
 // Locate the panel across the video in reference coordinates, then crop its text.
 export function wordImage({ data, width, height }, bgra = false, diagnose, preferred = null) {
   if (!width || !height) return null;
   let best = null, headerMatches = 0, strongestDark = 0;
-  const scales = new Set([preferred?.scale ?? 1, 1, 0.9, 1.1, 0.8, 1.25, 0.7, 1.4]);
+  // Work in the reference image directly so each candidate can start at any
+  // pixel. Resampling the whole image per scale loses the panel's pixel phase.
+  const columns = 684, rows = 385;
+  const gray = new Uint8Array(columns * rows);
+  for (let y = 0; y < rows; y++) for (let x = 0; x < columns; x++) {
+    const i = (Math.floor((y + 0.5) * height / rows) * width + Math.floor((x + 0.5) * width / columns)) * 4;
+    gray[y * columns + x] = Math.round((data[i] + data[i + 1] + data[i + 2]) / 3);
+  }
+  const scales = new Set([preferred?.scale ?? 1, 1, 0.9, 1.1, 0.8, 1.25, 0.7, 1.4, 0.6, 1.5, 1.75, 2]);
   for (const scale of scales) {
-    if (best && best.score < 16) break;
-    // Resample the frame so the header keeps its original pixel spacing.
-    const columns = Math.floor(684 / scale), rows = Math.floor(385 / scale);
-    const gray = new Uint8Array(columns * rows);
-    const offset = (x, y) => y * columns + x;
-    for (let y = 0; y < rows; y++) {
-      const row = Math.floor((y + 0.5) * scale * height / 385) * width;
-      for (let x = 0; x < columns; x++) {
-        const i = (row + Math.floor((x + 0.5) * scale * width / 684)) * 4;
-        gray[offset(x, y)] = Math.round((data[i] + data[i + 1] + data[i + 2]) / 3);
+    if (best?.score === 0) break;
+    const dx = x => Math.floor((x + 0.5) * scale);
+    const dy = y => Math.floor((y + 0.5) * scale);
+    // Project the template onto the video pixels, including at fractional scales.
+    const projected = [];
+    for (let y = Math.ceil(2 * scale); y < Math.ceil(10 * scale); y++)
+      for (let x = Math.ceil(4 * scale); x < Math.ceil(40 * scale); x++) {
+        const value = header[(Math.floor(y / scale) - 2) * 36 + Math.floor(x / scale) - 4];
+        projected.push({ index: y * columns + x, value });
       }
-    }
-    const maxX = columns - 142, maxY = rows - 47;
-    const samples = anchors.map(a => ({ index: offset(4 + a.x, 2 + a.y), value: a.value }));
-    const positions = Array.from(header, (_, i) => offset(4 + i % 36, 2 + Math.floor(i / 36)));
-    for (let top = 0; top <= maxY; top++) {
-      for (let left = 0; left <= maxX; left++) {
-        const base = offset(left, top);
+    const samples = projected.slice().sort((a, b) => Math.abs(b.value - 75) - Math.abs(a.value - 75)).slice(0, 16);
+    const minX = -Math.ceil(4 * scale), minY = -Math.ceil(2 * scale);
+    const maxX = columns - Math.ceil(40 * scale), maxY = rows - Math.ceil(30 * scale);
+    search: for (let top = minY; top <= maxY; top++) {
+      for (let left = minX; left <= maxX; left++) {
+        const base = top * columns + left;
         let error = 0;
         for (const sample of samples) {
           error += Math.abs(gray[base + sample.index] - sample.value);
@@ -55,30 +52,35 @@ export function wordImage({ data, width, height }, bgra = false, diagnose, prefe
         }
         if (error > 52 * samples.length) continue;
         error = 0;
-        const limit = (best?.score ?? 34) * header.length;
-        for (let i = 0; i < header.length && error < limit; i++)
-          error += Math.abs(gray[base + positions[i]] - header[i]);
+        const limit = (best?.score ?? 34) * projected.length;
+        for (let i = 0; i < projected.length && error < limit; i++)
+          error += Math.abs(gray[base + projected[i].index] - projected[i].value);
         if (error >= limit) continue;
         headerMatches++;
         let dark = 0;
-        for (let yy = 12; yy <= 32; yy += 5) for (let xx = 8; xx <= 132; xx += 8)
-          if (gray[base + offset(xx, yy)] < 65) dark++;
+        for (let yy = 12; yy <= 32; yy += 5) for (let xx = 8; xx <= 132; xx += 8) {
+          const x = left + dx(xx), y = top + dy(yy);
+          if (x >= 0 && x < columns && y >= 0 && y < rows && gray[y * columns + x] < 65) dark++;
+        }
         strongestDark = Math.max(strongestDark, dark);
         if (dark < 48) continue;
-        // A dark panel alone can match the title in other parts of the game.
         let letters = 0;
         for (let yy = 17; yy <= 28; yy += 2) for (let xx = 18; xx <= 124; xx += 2) {
-          const pixel = (Math.floor((top + yy + 0.5) * scale * height / 385) * width +
-            Math.floor((left + xx + 0.5) * scale * width / 684)) * 4;
+          const x = left + dx(xx), y = top + dy(yy);
+          if (x < 0 || x >= columns || y < 0 || y >= rows) continue;
+          const pixel = (Math.floor((y + 0.5) * height / rows) * width + Math.floor((x + 0.5) * width / columns)) * 4;
           const red = data[pixel + (bgra ? 2 : 0)], blue = data[pixel + (bgra ? 0 : 2)];
           if (red > 145 && data[pixel + 1] > 65 && blue < 100 && red > data[pixel + 1]) letters++;
         }
-        if (letters >= 4) best = { left: (left + 0.5) * scale - 0.5, top: (top + 0.5) * scale - 0.5,
-          scale, score: error / header.length };
+        if (letters >= 4) {
+          best = { left, top, scale, score: error / projected.length };
+          if (best.score === 0) break search;
+        }
       }
     }
-    if (best?.score === 0 || (preferred && best && best.score < 24 &&
-        Math.abs(best.left - preferred.left) < 2 && Math.abs(best.top - preferred.top) < 2)) break;
+    if (best?.score <= 5) break;
+    if (preferred && best?.scale === preferred.scale && best.score < 8 &&
+        Math.abs(best.left - preferred.left) < 2 && Math.abs(best.top - preferred.top) < 2) break;
   }
   if (!best) {
     diagnose?.({ stage: 'cabeçalho', headerMatches, strongestDark });
@@ -96,6 +98,11 @@ export function wordImage({ data, width, height }, bgra = false, diagnose, prefe
       const sourceX = (left + (5 + x / 4) * scale) * width / 684;
       const column = Math.floor(sourceX);
       const fx = sourceX - column;
+      if (column < 0 || column + 1 >= width || row < 0 || row + 1 >= height) {
+        const pixel = (y * crop.width + x) * 4;
+        crop.data.fill(255, pixel, pixel + 4);
+        continue;
+      }
       const offset = (row * width + column) * 4;
       const red = data[offset + (bgra ? 2 : 0)];
       const green = data[offset + 1], blue = data[offset + (bgra ? 0 : 2)];
@@ -133,7 +140,7 @@ export function wordImage({ data, width, height }, bgra = false, diagnose, prefe
   for (let y = 0; y < crop.height; y++) {
     if (y < first - 4 || y > last + 4) crop.data.fill(255, y * crop.width * 4, (y + 1) * crop.width * 4);
   }
-  diagnose?.({ stage: 'painel', scale, left, top });
+  diagnose?.({ stage: 'painel', scale, left, top, score: best.score });
   return PNG.sync.write(crop, { deflateLevel: 1 });
 }
 
