@@ -4,7 +4,7 @@ import { legacyMontageFor, switchLegacyMontage } from './legacy-montage.js';
 import { clearDestination, furyFrame } from './fury-action.js';
 import { bestHunts, HUNT_INTERVAL_MS, improvementCounter } from './hunt-rates.js';
 import { upgradePower } from './upgrade-power.js';
-import { allBlessingsExpired, canBuyBlessing, hasSustain } from './owl.js';
+import { hasSustain } from './owl.js';
 import { inspectTier, tierAttemptKey, tierResource } from './tier.js';
 import { protectionHelpers } from './inventory-protection.js';
 
@@ -168,10 +168,6 @@ function startUpgrade(watcher, game, ri) {
         if (event.tipo === 'fase_vencida') {
           cycle.cleared = true;
           cycle.clearedAt = Date.now();
-          if (cycle.renewal && event.primeira_vez === true) {
-            cycle.renewal.done = true;
-            cycle.renewal.failure = 'Primeira vitória na fase · Retornando ao farm.';
-          }
         }
         if (event.tipo === 'caiu') cycle.defeated = true;
       }
@@ -260,7 +256,6 @@ function receivedImprovement(cycle, bags) {
 
 function hasAvailableClearSpending(combat, game, frame) {
   if (!combat) return false;
-  if (combat.blessings?.some(([, id]) => canBuyBlessing(game, id))) return true;
   if (!combat.selections?.length) return false;
   const motor = frame.contentWindow.MotorRubiniIdle;
   if (!motor?.gastosDoTier) return true; // Wait for the game to expose forge data.
@@ -295,19 +290,8 @@ function checkFarmImprovement(watcher, cycle, frame, guarantee) {
   if (cycle.phase == null) {
     const settling = cycle.farmDropPending;
     cycle.farmDropPending = false;
-    const renewal = cycle.settings.renewBlessings;
-    if (renewal) {
-      const shop = game.v.bencaos;
-      if (!allBlessingsExpired(game))
-        return report('Aguardando o fim de todas as bênçãos.');
-      const purchases = cycle.settings.blessings.map(([, id]) => shop.lista.find(item => item.id === id));
-      if (shop.dura_s * 4 > shop.teto_s || !purchases.every(item => item && canBuyBlessing(game, item.id)) ||
-          purchases.reduce((sum, item) => sum + 4 * item.preco, 0) > game.e.conta.moedas)
-        return report('Aguardando saldo e disponibilidade para renovar as bênçãos.');
-    } else {
-      if (guarantee.faltam !== 1 || guarantee.consumed || settling) return report(null);
-      if (bags.cheia) return report('Fila cheia. Aguardando espaço para a bag de melhoria.');
-    }
+    if (cycle.settings.improvement === false || guarantee.faltam !== 1 || guarantee.consumed || settling) return report(null);
+    if (bags.cheia) return report('Fila cheia. Aguardando espaço para a bag de melhoria.');
     if (cycle.retryAt > Date.now()) return;
     if (fase.auto) return upgradeCommand(watcher, cycle, { tipo: 'avancar_sozinho', ligado: false },
       'Desligando avanço automático.');
@@ -321,9 +305,6 @@ function checkFarmImprovement(watcher, cycle, frame, guarantee) {
     const destination = clearDestination(fase, cycle.settings.clearPhase);
     if (destination == null) return report('Aguardando a primeira fase vencida.');
     cycle.origin = fase.atual;
-    if (renewal) {
-      cycle.renewal = { counts: {}, blessings: cycle.settings.blessings, done: false };
-    }
     cycle.phase = destination;
     cycle.startCount = count;
     cycle.oldBags = new Set((bags?.fila || []).map(bag => bag.id));
@@ -340,20 +321,12 @@ function checkFarmImprovement(watcher, cycle, frame, guarantee) {
       return move(cycle.origin, 'Voltando ao farm em ' + label(cycle.origin) + '.');
     const history = window.__rubiniClearHistory;
     if (history?.game === game) history.recordBalance?.('farm_return', 'Hunt Dano');
-    cycle.renewal = null;
     cycle.phase = null;
     cycle.collecting = cycle.returning = cycle.naturalDrop = cycle.sold = false;
     cycle.drop = null;
     return report(cycle.failure || null);
   }
   if (!cycle.collecting) {
-    // Timers can change while the skill and Legacy changes are in flight.
-    if (cycle.renewal && !allBlessingsExpired(game)) {
-      cycle.renewal = null;
-      cycle.returning = true;
-      cycle.failure = 'Renovação adiada · Ainda há bênçãos ativas.';
-      return report(cycle.failure);
-    }
     if (cycle.skillError && cycle.skillBuild === 'sustain') {
       cycle.failure = cycle.skillError;
       cycle.retryAt = Date.now() + 60000;
@@ -363,7 +336,7 @@ function checkFarmImprovement(watcher, cycle, frame, guarantee) {
     if (!updateHuntSkills(watcher, cycle, frame, 'sustain') || !hasSustain(game))
       return report(cycle.skillError || 'Aplicando Sustain para a fase ' + label(cycle.phase) + '.');
     // A farm drop may have consumed the guarantee during the skill changes.
-    if (!cycle.renewal && (guarantee.faltam !== 1 || guarantee.consumed)) {
+    if (guarantee.faltam !== 1 || guarantee.consumed) {
       cycle.returning = true;
       return report('Melhoria recebida durante a troca de habilidades. Restaurando Hunt Dano.');
     }
@@ -371,28 +344,12 @@ function checkFarmImprovement(watcher, cycle, frame, guarantee) {
     if (fase.atual !== cycle.phase)
       return move(cycle.phase, 'Indo para a fase ' + label(cycle.phase) + ' com Sustain.');
   }
-  if (cycle.defeated || fase.atual !== cycle.phase || !hasSustain(game) || (!cycle.renewal && cycle.sold)) {
+  if (cycle.defeated || fase.atual !== cycle.phase || !hasSustain(game) || cycle.sold) {
     cycle.failure = cycle.sold ? 'Bag vendida pelo jogo. Libere espaço na fila.'
       : 'Combate interrompido em ' + label(cycle.phase) + '. Retomando o farm.';
     cycle.retryAt = Date.now() + 60000;
     cycle.returning = true;
     return report(cycle.failure);
-  }
-  if (cycle.renewal) {
-    if (!cycle.cleared) return report('Sustain em ' + label(cycle.phase) + ' · Aguardando vitória para renovar as bênçãos.');
-    // A victory can arrive before the purchase observer is ready. Never stay
-    // on the clear map indefinitely if a purchase or server confirmation stalls.
-    if (!cycle.renewal.done && Date.now() - cycle.clearedAt > 30000) {
-      cycle.renewal.done = true;
-      cycle.renewal.failure = 'Renovação sem confirmação · Retornando ao farm.';
-      cycle.retryAt = Date.now() + 60000;
-      const combat = window.__rubiniGame;
-      if (combat?.spending?.renewal === cycle.renewal) combat.spending = null;
-    }
-    if (!cycle.renewal.done) return report('Vitória confirmada · Renovando bênçãos.');
-    cycle.returning = true;
-    cycle.failure = cycle.renewal.failure || null;
-    return report(cycle.failure || 'Bênçãos renovadas · Restaurando Hunt Dano.');
   }
   if (receivedImprovement(cycle, bags) || cycle.naturalDrop ||
       (count === 0 && guarantee.faltam > 1)) cycle.received = true;
@@ -409,10 +366,7 @@ function checkFarmImprovement(watcher, cycle, frame, guarantee) {
 
 function checkUpgrade(watcher, { game, frame, state, view }) {
   const shared = window.__rubiniGame;
-  const current = watcher.upgradeCycle;
-  const finishingRenewal = current?.renewal && current.cleared &&
-    (current.returning || current.renewal.done || Date.now() - current.clearedAt > 30000);
-  if (shared?.confirmation?.game === game && !finishingRenewal) {
+  if (shared?.confirmation?.game === game) {
     watcher.upgradeStatus = shared.tierStatus || 'Aguardando confirmação das compras no jogo.';
     return;
   }
@@ -433,11 +387,11 @@ function checkUpgrade(watcher, { game, frame, state, view }) {
   if (cycle.settings.prepareFarm && cycle.phase == null) {
     cycle.preparing = !updateHuntSkills(watcher, cycle, frame, 'hunt-damage');
     if (cycle.preparing) return report(cycle.skillError || 'Aplicando Hunt Dano e a montagem de farm.');
-    if (!cycle.settings.improvement && !cycle.settings.renewBlessings) return report(null);
+    if (!cycle.settings.improvement) return report(null);
   }
   if (!phase || !Number.isSafeInteger(per) || per < 1 || !Number.isSafeInteger(phase.maxima) ||
       !Array.isArray(view?.em_campo) || !Array.isArray(view?.bolsa) || !Array.isArray(state.bolsa) ||
-      (!watcher.upgrade.renewBlessings && (!guarantee || !view?.bags)) ||
+      (!guarantee || !view?.bags) ||
       view.fase?.atual !== phase.atual)
     return report('Aguardando dados da fase, da bolsa e da garantia de melhoria.');
   if (watcher.upgrade.farmMode)
@@ -626,7 +580,6 @@ function watchUpgrade(upgrade, nickname) {
   if (watcher && (!upgrade || watcher.nickname !== nickname || watcher.upgrade.food !== upgrade.food ||
       watcher.upgrade.target !== upgrade.target || watcher.upgrade.phase !== upgrade.phase ||
       watcher.upgrade.farmPhase !== upgrade.farmPhase || watcher.upgrade.farmMode !== upgrade.farmMode ||
-      watcher.upgrade.renewBlessings !== upgrade.renewBlessings ||
       (upgrade.farmMode && watcher.purchases))) {
     clearInterval(watcher.timer);
     stopUpgrade(watcher);
@@ -686,7 +639,7 @@ function watchUpgrade(upgrade, nickname) {
 
 export const upgradeWatcherExpression = (upgrade, nickname) => {
   const helpers = [...protectionHelpers, legacyMontageFor, switchLegacyMontage, huntSkillKey, updateHuntSkills, improvementCounter, bestHunts, upgradePower, furyFrame, itemName, phaseNumber, lockedItems, resolvePair, stopUpgrade, startUpgrade,
-    upgradeAuxCandidates, upgradeAuxFits, upgradeCommand, hasSustain, allBlessingsExpired, canBuyBlessing, inspectTier, tierAttemptKey, tierResource,
+    upgradeAuxCandidates, upgradeAuxFits, upgradeCommand, hasSustain, inspectTier, tierAttemptKey, tierResource,
     receivedImprovement, hasAvailableClearSpending, clearDestination,
     checkFarmImprovement, checkUpgrade];
   return '(() => { ' + skillHelpers + '\nconst HUNT_INTERVAL_MS = ' + HUNT_INTERVAL_MS + '; ' + helpers.map(fn => fn.toString()).join('\n') +

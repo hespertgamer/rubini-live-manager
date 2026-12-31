@@ -1,7 +1,31 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { captureWordFrame, gameWord, wordImage } from '../src/live-word.js';
+import { captureWordFrame, gameWord, wordImage, wordReadIssue, LiveWord } from '../src/live-word.js';
 import { wordHeader } from '../src/live-word-template.js';
+
+test('explica falhas de leitura e confiança insuficiente', () => {
+  assert.match(wordReadIssue(null, undefined, { stage: 'cabeçalho' }), /Painel/);
+  assert.match(wordReadIssue(null, undefined, { stage: 'cores' }), /Cores/);
+  assert.match(wordReadIssue(null, undefined, { stage: 'texto' }), /Área/);
+  assert.match(wordReadIssue('Terra', 72, { stage: 'painel' }), /85%/);
+  assert.match(wordReadIssue('Terra!', 95, { stage: 'painel' }), /Formato/);
+  assert.equal(wordReadIssue('Terra Amulet', 94, { stage: 'painel' }), null);
+});
+
+test('registra identificação e erros sem repetir a mesma mensagem a cada quadro', () => {
+  const rows = [];
+  const monitor = { logAction: (...args) => rows.push(args) };
+  const reader = new LiveWord(monitor);
+  reader.logWord('a', '1', 'identificada', { text: 'Terra', confidence: 93 });
+  reader.logWord('a', '1', 'identificada', { text: 'Terra', confidence: 96 });
+  reader.logWord('a', '1', 'erro de leitura', { reason: 'Confiança baixa.', confidence: 70 });
+  reader.logWord('a', '1', 'erro de leitura', { reason: 'Confiança baixa.', confidence: 71 });
+  reader.logWord('a', '2', 'identificada', { text: 'Terra', confidence: 97 });
+  assert.equal(rows.length, 3);
+  assert.deepEqual(rows[0], ['a', 'live_word', 'identificada', { event: '1', text: 'Terra', confidence: 93 }]);
+  assert.equal(rows[1][3].reason, 'Confiança baixa.');
+  assert.equal(rows[2][3].confidence, 97);
+});
 import { PNG } from 'pngjs';
 
 test('localiza o painel em escala diferente e rejeita o mesmo painel sem palavra', () => {

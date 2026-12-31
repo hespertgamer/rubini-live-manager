@@ -611,10 +611,8 @@ function huntIndicator() {
       const minutes = Math.ceil(blessing.seconds / 60);
       const remaining = minutes > 0 ? Math.floor(minutes / 60) + 'h ' + minutes % 60 + 'min' : 'Inativa';
       const enabled = a[key + 'Enabled'];
-      const renew = ['exp', 'gold'].includes(a.huntMode) && !a.farmImprovement;
       const status = !enabled ? 'Compra automática desativada'
-        : renew ? 'Renovação de 4h após o fim das bênçãos e vitória com Sustain na fase mais alta vencida'
-        : 'Compra após clear com Sustain na fase mais alta ' + (a.clearPhase === 'won' ? 'vencida' : 'liberada');
+        : 'Compra automática de 1h ao expirar';
       return (key === 'owl' ? 'Bênção da ' : 'Bênção do ') + name + ' · ' + remaining + ' · ' + status;
     }));
   }
@@ -682,7 +680,7 @@ function farmImprovementSetting(account) {
       return write;
     };
   }
-  card.append(choices, el('p', 'Marque uma fase para buscar a bag de melhoria com Sustain. Com as duas opções desmarcadas, o farm usa Hunt Dano e aguarda todas as bênçãos expirarem. Após vencer a fase mais alta já concluída com Sustain, o manager compra 4h de cada bênção habilitada e retoma o farm.'));
+  card.append(choices, el('p', 'Marque uma fase para buscar a bag de melhoria com Sustain. A compra de bênçãos é independente do farm.'));
   return card;
 }
 
@@ -971,9 +969,11 @@ function actionDetails(row) {
     return parts;
   }
   if (row.action === 'live_word') {
-    if (d.text) parts.push(d.text);
+    if (d.text) parts.push('Palavra · ' + d.text);
+    if (Number.isFinite(d.confidence)) parts.push('Confiança OCR · ' + d.confidence + '%');
     if (Number.isFinite(d.elapsed)) parts.push('Envio em ' + d.elapsed + ' ms');
     if (row.status === 'ok' && Number.isFinite(d.points)) parts.push('+' + d.points + ' pontos');
+    if (d.reason) parts.push(d.reason);
     return parts;
   }
   if (d.phase != null) parts.push(phaseLabel(d.phase, d.perEpisode, d));
@@ -1021,7 +1021,8 @@ function terminalLine(row) {
     ' · ' + phaseDuration(row.durationSeconds) +
     (Number.isFinite(row.details?.balance?.moedas) ? ' · Saldo: ' + huntNumber.format(row.details.balance.moedas) + ' moedas' : '');
   const parts = actionDetails(row);
-  const status = row.action === 'live_word' && row.status === 'ok' ? 'Acerto confirmado' : row.status;
+  const status = row.action === 'live_word' && row.status === 'ok' ? 'Acerto confirmado'
+    : row.action === 'live_word' && row.status === 'identificada' ? 'Palavra identificada' : row.status;
   return prefix + 'MANAGER · ' + (actionLabels[row.action] || row.action) + ' · ' + status +
     (parts.length ? ' · ' + parts.join(' · ') : '');
 }

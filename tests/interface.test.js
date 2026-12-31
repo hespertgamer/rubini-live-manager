@@ -133,11 +133,11 @@ test('interface alterna contas e seções sem reconstruir controles a cada atual
   accounts[0].cloverEnabled = true;
   await vm.runInContext('refresh()', context);
   const blessings = nodes.get('#account-analyzer').children[0].children.slice(-3);
-  assert.match(blessings[0].textContent, /Coruja.*clear com Sustain/);
-  assert.match(blessings[1].textContent, /Trevo.*clear com Sustain/);
+  assert.match(blessings[0].textContent, /Coruja.*1h ao expirar/);
+  assert.match(blessings[1].textContent, /Trevo.*1h ao expirar/);
   accounts[0].huntMode = 'off';
   await vm.runInContext('refresh()', context);
-  assert.match(nodes.get('#account-analyzer').children[0].children.at(-3).textContent, /clear com Sustain/);
+  assert.match(nodes.get('#account-analyzer').children[0].children.at(-3).textContent, /1h ao expirar/);
   assert.equal(vm.runInContext('phaseLabel(12, 5)', context), 'Episódio 3 · Fase 2');
   assert.match(vm.runInContext("terminalLine({ type: 'action', action: 'bags_drop', details: { bagId: 41927, items: [{ name: 'Cobra Hood', power: 4500, slots: 2 }] } })", context),
     /Bag #41927 · Itens · Cobra Hood · 4.500 de poder · 2 slots/);
@@ -145,8 +145,10 @@ test('interface alterna contas e seções sem reconstruir controles a cada atual
     /Contador de melhoria.*Episódio 12 · Fase 4.*Falta 1 bag/);
   assert.match(vm.runInContext("terminalLine({ type: 'action', action: 'hunt_exp', details: { phase: 10, perEpisode: 5 } })", context),
     /Episódio 2 · Fase 5/);
-  assert.match(vm.runInContext("terminalLine({ type: 'action', action: 'live_word', status: 'ok', details: { text: 'Golden Boots', elapsed: 251, points: 50 } })", context),
-    /Palavra da live · Acerto confirmado · Golden Boots · Envio em 251 ms · \+50 pontos/);
+  assert.match(vm.runInContext("terminalLine({ type: 'action', action: 'live_word', status: 'ok', details: { text: 'Golden Boots', confidence: 94, elapsed: 251, points: 50 } })", context),
+    /Palavra da live · Acerto confirmado · Palavra · Golden Boots · Confiança OCR · 94% · Envio em 251 ms · \+50 pontos/);
+  assert.match(vm.runInContext("terminalLine({ type: 'action', action: 'live_word', status: 'erro de leitura', details: { reason: 'Confiança insuficiente.' } })", context),
+    /erro de leitura · Confiança insuficiente/);
   assert.doesNotMatch(vm.runInContext("terminalLine({ type: 'action', action: 'live_word', status: 'errou', details: { text: 'Teste', elapsed: 100, points: 0 } })", context),
     /pontos/);
   nodes.get('#accounts').children[0].children[1].children[1].onclick();

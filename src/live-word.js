@@ -145,6 +145,18 @@ export async function readWord(worker, image, onRead) {
     ? text : null;
 }
 
+export function wordReadIssue(text, confidence, diagnostic) {
+  if (!diagnostic || diagnostic.stage !== 'painel') {
+    return ({ 'cabeçalho': 'Painel da palavra não localizado.', cores: 'Cores do painel não reconhecidas.',
+      texto: 'Área do texto não localizada.' })[diagnostic?.stage] || 'Imagem do painel indisponível.';
+  }
+  if (!Number.isFinite(confidence)) return 'OCR não informou confiança.';
+  if (confidence < 85) return 'Confiança do OCR abaixo de 85%.';
+  if (!text || !/^[a-z0-9]+(?: [a-z0-9]+)?$/i.test(text) || text.length > 29)
+    return 'Formato da palavra não reconhecido.';
+  return null;
+}
+
 export async function gameWord(nickname, expected, text, deadline) {
   if (location.origin !== 'https://rubini.live' || !/^\/jogos\/?$/.test(location.pathname)) return null;
   const session = window.SITE?.estadoDaSessao?.();
@@ -260,6 +272,20 @@ export class LiveWord {
     this.events = new Map();
     this.attempts = new Map();
     this.nextCheck = new Map();
+    this.wordLogs = new Map();
+  }
+
+  logWord(id, event, status, details = {}) {
+    let logs = this.wordLogs.get(id);
+    if (!logs || logs.event !== event) {
+      logs = { event, entries: new Map() };
+      this.wordLogs.set(id, logs);
+    }
+    const signature = JSON.stringify([status, details.reason, status === 'identificada' ? details.text : null]);
+    const at = logs.entries.get(signature);
+    if (at != null && (status === 'identificada' || Date.now() - at < 5000)) return;
+    logs.entries.set(signature, Date.now());
+    void this.monitor.logAction(id, 'live_word', status, { event, ...details });
   }
 
   start() {
@@ -311,11 +337,13 @@ export class LiveWord {
       }
     } catch (error) {
       if (this.events.has(id)) console.warn('Palavra da live · consulta', error.message);
+      const target = this.events.get(id);
+      if (target) this.logWord(id, target.event, 'erro de consulta', { reason: error.message });
       this.events.delete(id);
     } finally { this.pending.delete(id); }
   }
 
-  async send(account, target, text, started) {
+  async send(account, target, text, started, confidence) {
     const { id } = account;
     const { page, nickname, event } = target;
     if (!account.liveWordEnabled || this.monitor.eventPages.get(id) !== page ||
@@ -323,19 +351,25 @@ export class LiveWord {
     this.attempts.set(id, event);
     this.events.delete(id);
     const state = this.monitor.state(id);
-    state.liveWord = 'Enviando ' + text;
+    state.liveWord = 'Enviando ' + text + ' · confiança ' + confidence + '%';
     let result;
     try { result = await submitWord(page, nickname, event, text, started); }
-    catch { state.liveWord = 'Envio incerto · ' + text; }
+    catch (error) {
+      state.liveWord = 'Envio incerto · ' + text + ' · ' + error.message;
+      result = { reason: error.message, uncertain: true };
+    }
     const elapsed = result?.sent - started;
-    if (result) state.liveWord = (result.ok ? 'Acertou' : 'Recusada') + ' · ' + text + ' · ' + elapsed + ' ms';
+    if (result && !result.uncertain) state.liveWord = (result.ok ? 'Acertou' : 'Recusada') + ' · ' + text +
+      (Number.isFinite(elapsed) ? ' · ' + elapsed + ' ms' : '') + (result.reason ? ' · ' + result.reason : '');
     else if (result === null) {
       if (this.attempts.get(id) === event) this.attempts.delete(id);
       state.liveWord = 'Envio cancelado · campo ou prazo indisponível.';
       console.info('Palavra da live · envio cancelado antes da tentativa', event);
     }
-    await this.monitor.logAction(id, 'live_word', result?.ok ? 'ok' : result?.reason || 'uncertain',
-      { event, text, elapsed, points: result?.points });
+    this.logWord(id, event, result?.ok ? 'ok' : result === null ? 'cancelado' : result?.uncertain ? 'incerto' : 'recusado',
+      { text, confidence, elapsed, points: result?.points,
+        reason: result?.reason || (result === null ? 'Campo indisponível ou prazo expirado.' :
+          result?.ok ? undefined : 'O jogo não confirmou o envio.') });
   }
 
   async tick() {
@@ -383,6 +417,12 @@ export class LiveWord {
       if (this.window?.webContents !== contents || contents.isDestroyed()) return;
       if (!video || video.time === this.lastVideo || video.width < 400 || video.height < 220) {
         if (!video || Date.now() - this.lastProgress > 1000) this.previous = null;
+        const reason = !video ? 'Vídeo indisponível ou ainda carregando.'
+          : video.width < 400 || video.height < 220 ? 'Resolução do vídeo insuficiente.'
+          : 'Vídeo sem avanço de quadros.';
+        for (const [id, target] of this.events) if (Date.now() - target.opened >= 5000 &&
+            (!video || video.time !== this.lastVideo || Date.now() - this.lastProgress >= 5000))
+          this.logWord(id, target.event, 'erro de leitura', { reason });
         if (Date.now() - this.lastProgress > 30000) {
           this.playing = false;
           this.lastProgress = Date.now();
@@ -416,6 +456,8 @@ export class LiveWord {
           this.lastFrameLog = Date.now();
         }
         this.previous = null;
+        for (const [id, target] of this.events) if (Date.now() - target.opened >= 3000)
+          this.logWord(id, target.event, 'erro de leitura', { reason: 'Captura do vídeo vazia.' });
         return;
       }
       const { text, value, confidence, diagnostic } = await this.reader.read(frame);
@@ -433,7 +475,18 @@ export class LiveWord {
         this.lastReadLog = Date.now();
       }
       const previous = this.previous;
-      this.previous = text ? { text, started, rounds } : null;
+      this.previous = text ? { text, started, rounds, confidence } : null;
+      if (!text) {
+        const reason = wordReadIssue(value, confidence, diagnostic);
+        for (const [id, target] of this.events) if (Date.now() - target.opened >= 3000)
+          this.logWord(id, target.event, 'erro de leitura', { reason,
+            ...(Number.isFinite(confidence) ? { confidence } : {}) });
+      }
+      if (text && previous?.text && previous.text !== text) {
+        for (const [id, target] of this.events) if (Date.now() - target.opened >= 3000)
+          this.logWord(id, target.event, 'erro de leitura', { reason: 'Leituras consecutivas divergentes.',
+            confidence });
+      }
       if (!text || previous?.text !== text || Date.now() - previous.started >= 1000) return;
       for (const account of accounts) {
         const target = this.events.get(account.id);
@@ -441,12 +494,18 @@ export class LiveWord {
         if (rounds.get(account.id) !== target.event) continue;
         const priorRound = previous.rounds.get(account.id);
         if (priorRound && priorRound !== target.event) continue;
-        void this.send(account, target, text, previous.started);
+        const score = Math.min(confidence, previous.confidence);
+        this.logWord(account.id, target.event, 'identificada', { text, confidence: score });
+        void this.send(account, target, text, previous.started, score);
       }
     } catch (error) {
       if (this.lastError !== error.message) console.error('Palavra da live', error.message);
       this.lastError = error.message;
-      for (const account of accounts) this.monitor.state(account.id).liveWord = 'Leitura · ' + error.message;
+      for (const account of accounts) {
+        this.monitor.state(account.id).liveWord = 'Leitura · ' + error.message;
+        const target = this.events.get(account.id);
+        if (target) this.logWord(account.id, target.event, 'erro de leitura', { reason: error.message });
+      }
     } finally { this.busy = false; }
   }
 }

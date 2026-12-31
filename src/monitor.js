@@ -600,11 +600,10 @@ export class FuryMonitor {
     const blessings = this.removing.has(id) ? [] : [['owl', 'xp'], ['clover', 'sorte'], ['mill', 'po']]
       .filter(([key]) => account[key + 'Enabled'] === true);
     const farming = ['exp', 'gold'].includes(mode);
-    const renewBlessings = !farm && farming && blessings.length > 0;
-    const clearPhase = renewBlessings ? 'won' : account.clearPhase ?? 'latest';
+    const clearPhase = account.clearPhase ?? 'latest';
     const upgrade = this.removing.has(id) ? null : mode === 'upgrade' ? account.upgrade :
-      farming ? { farmMode: mode, clearPhase, renewBlessings, blessings, prepareFarm: true, improvement: farm } : null;
-    const settings = { selections, blessings, clearPhase, renewBlessings, farmOnly: !farm && farming, reset, attempts: account.tierAttempts || [],
+      farming ? { farmMode: mode, clearPhase, prepareFarm: true, improvement: farm } : null;
+    const settings = { selections, blessings, clearPhase, reset, attempts: account.tierAttempts || [],
       enabled: account.furyEnabled && !this.removing.has(id),
       raidEnabled: account.raidEnabled && !this.removing.has(id),
       mode: account.furyMode || 'all', nickname: state.identity?.nickname?.toLowerCase() };
