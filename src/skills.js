@@ -64,7 +64,8 @@ export function allocations(branches, points) {
   return choices;
 }
 
-export async function simulateSkills(game, motor, { build, targetPhase, clearTimes = [], clearRecords = [], automatic = false, valid = () => true }) {
+// Shared planner for the Utilities panel and every automatic Hunt.
+export async function planSkillBuild(game, motor, { build, targetPhase, legacyMontage, legacyUnlocked = [], clearTimes = [], clearRecords = [], automatic = false, valid = () => true }) {
   const { N, v, config } = game;
   const state = JSON.parse(JSON.stringify(game.e));
   const lineup = [...v.em_campo];
@@ -75,6 +76,25 @@ export async function simulateSkills(game, motor, { build, targetPhase, clearTim
   }
   const signature = partySignature(state, [...lineup, ...bench]);
   if (!skillBuilds.includes(build)) throw new Error('Escolha uma build válida.');
+  // Preview the same Legacy montage that automatic Hunt activates before simulating.
+  // Keep the original signature for validation when applying the plan.
+  if (legacyMontage != null) {
+    const legacy = state.legacy;
+    if (!legacy || !Array.isArray(game.v.legacy?.montagens) ||
+        !game.v.legacy.montagens.some(item => item.n === legacyMontage &&
+          (item.em_uso || item.pode || legacyUnlocked.includes(item.n))))
+      throw new Error('Montagem do Legacy indisponível para a simulação.');
+    if ((legacy.montagem ?? 0) !== legacyMontage) {
+      const previous = legacy.montagem ?? 0;
+      const montages = Array.from({ length: 3 }, (_, index) => legacy.montagens?.[index] ?? null);
+      const selected = montages[legacyMontage] || [];
+      montages[previous] = legacy.acesas?.length ? legacy.acesas : null;
+      montages[legacyMontage] = null;
+      legacy.montagem = legacyMontage;
+      legacy.montagens = montages;
+      legacy.acesas = selected;
+    }
+  }
   if (fixed && (lineup.length !== 3 || !Object.keys(sustain).every(hero => lineup.includes(hero))))
     throw new Error('A build Sustain exige Knight, Druid e Sorcerer na party.');
   const trees = {};
@@ -89,8 +109,11 @@ export async function simulateSkills(game, motor, { build, targetPhase, clearTim
       name, nodes: nodes.map(node => ({ name: node.nome, effects: node.efeitos ||
         (lineup.length > 1 ? node.em_grupo : node.sozinho) || {} }))
     }));
-    trees[hero] = { hero, points, current, rows,
-      choices: fixed ? [sustainTarget(hero, points, current, branches)] : allocations(branches, points) };
+    const minimum = fixed ? sustainTarget(hero, 14, current, branches) : null;
+    if (fixed) sustainTarget(hero, points, current, branches);
+    const choices = allocations(branches, points).filter(target =>
+      !minimum || Object.entries(minimum).every(([name, count]) => target[name] >= count));
+    trees[hero] = { hero, points, current, rows, choices };
   }
   const phase = state.fase.atual;
   const hybrid = build === 'hunt-hybrid';
@@ -221,7 +244,7 @@ export async function simulateSkills(game, motor, { build, targetPhase, clearTim
     const healing = time.cura * (estimate?.combatSeconds ?? (duration - walkTime)) +
       N.heroi.cura_fora_da_luta_por_s * time.cura_fora * time.vida * (estimate?.walkSeconds ?? walkTime);
     return {
-      ...(hybrid ? estimate : build === 'hunt-damage' && { clearSeconds: clearTime(time) }),
+      ...(hybrid ? estimate : { clearSeconds: clearTime(time) }),
       dps: dps(time), area: Number.isFinite(time.area) ? time.area : 0,
       resistance: (time.vida + healing) / time.passa,
       life: time.vida, reduction: 1 - time.passa, healing: time.cura,
@@ -315,12 +338,6 @@ export async function simulateSkills(game, motor, { build, targetPhase, clearTim
     const { points, rows, current } = trees[hero];
     return { hero, points, rows, current, target };
   };
-  if (fixed) {
-    const heroes = lineup.map(hero => include(hero, trees[hero].choices[0]));
-    for (const { hero, target } of heroes) state.herois[hero].nos = target;
-    return { build, lineup, heroes, before, after: assess(motor.timeDe(N, state)), tested: 1,
-      suggestion: null, signature, bench, phase, perEpisode: N.fases.por_regiao };
-  }
   // Cache each hero's stats once per distribution. The game combines these
   // sheets with the actual group auras, positions and attack speed.
   const options = [];
@@ -329,7 +346,11 @@ export async function simulateSkills(game, motor, { build, targetPhase, clearTim
     const candidates = [];
     for (const target of choices) {
       state.herois[hero].nos = target;
-      const stats = motor.visao(N, config, state).herois[hero].stats;
+      const stats = { ...motor.visao(N, config, state).herois[hero].stats };
+      // visao() already adds the front-position bonus to the first hero.
+      // juntaOTime() adds it itself, so restore the raw combat sheet here.
+      if (lineup.length > 1 && hero === lineup[0] && N.posicao && Number.isFinite(stats.frente))
+        stats.frente -= N.posicao.frente_a_mais;
       const changes = Object.keys(target).reduce((n, key) => n + Math.abs(current[key] - target[key]), 0);
       candidates.push({ stats, target, changes });
       if (candidates.length % 4 === 0) {
@@ -377,12 +398,16 @@ export async function simulateSkills(game, motor, { build, targetPhase, clearTim
       const conditional = !frenzy && build.endsWith('damage') ? (time.dano_com_frenesi ?? 0) : 0;
       const tolerance = 1e-10 * Math.max(1, Math.abs(value));
       const tied = best && Math.abs(value - best.value) <= tolerance;
-      const damage = hybrid ? -after.cooldownSeconds : build === 'hunt-damage' ? after.dps : 0;
-      if (!best || value > best.value + tolerance ||
-          (tied && (conditional < best.conditional ||
-            (conditional === best.conditional && (damage > best.damage ||
-              (damage === best.damage && total < best.changes))))))
-        best = { value, after, conditional, damage, changes: total, targets: [...selected] };
+      // Equal primary scores still benefit from faster group clearing.
+      const damage = hybrid ? -after.cooldownSeconds : build === 'hunt-damage' ? after.dps : -after.clearSeconds;
+      const resistance = build === 'hunt-damage' ? after.resistance : 0;
+      const area = build === 'hunt-damage' ? after.area : 0;
+      const rank = [-conditional, damage, area, resistance, -total];
+      const previousRank = best && [-best.conditional, best.damage, best.area, best.resistance, -best.changes];
+      const different = previousRank && rank.findIndex((part, i) => part !== previousRank[i]);
+      const betterTie = different >= 0 && rank[different] > previousRank[different];
+      if (!best || value > best.value + tolerance || (tied && betterTie))
+        best = { value, after, conditional, damage, area, resistance, changes: total, targets: [...selected] };
     }
   }
   if (await compare(0, 0) === false) return null;
@@ -436,7 +461,9 @@ export async function simulateSkills(game, motor, { build, targetPhase, clearTim
     }
   }
   return { build, lineup, heroes, before, after: best.after, tested, suggestion, signature, bench,
-    phase, referencePhase: huntReference, perEpisode: N.fases.por_regiao, ...(hybrid && { cooldown }),
+    phase, referencePhase: huntReference, perEpisode: N.fases.por_regiao,
+    ...(legacyMontage != null && { legacyMontage, legacyNeedsSwitch: (game.e.legacy?.montagem ?? 0) !== legacyMontage }),
+    ...(hybrid && { cooldown }),
     ...(levels && { levels }),
     ...(reference && { calibration: { seconds: reference.seconds, source: reference.source,
       combat: reference.combat, riskFactor: reference.riskFactor,
@@ -462,10 +489,20 @@ export async function skillsBridge(nickname, request) {
   if (!connected() || !motor?.timeDe || !game.v?.em_campo?.length)
     return { ok: false, reason: 'Conecte a conta ao jogo para simular as habilidades.' };
   if (request.action === 'simulate') {
-    try { return { ok: true, result: await simulateSkills(game, motor, request) }; }
+    try { return { ok: true, result: await planSkillBuild(game, motor, request) }; }
     catch (error) { return { ok: false, reason: error.message }; }
   }
-  return applySkillPlan(game, request, connected);
+  if (request.action !== 'apply') return applySkillPlan(game, request, connected);
+  if (window.__rubiniManualSkills) return { ok: false, reason: 'Já existe uma aplicação em andamento.' };
+  window.__rubiniManualSkills = true;
+  try {
+    const deadline = Date.now() + 15000;
+    while (window.__rubiniUpgrade?.skillPending && connected() && Date.now() < deadline)
+      await new Promise(resolve => setTimeout(resolve, 100));
+    if (window.__rubiniUpgrade?.skillPending || !connected())
+      return { ok: false, reason: 'Aguarde a automação de habilidades terminar e tente novamente.' };
+    return await applySkillPlan(game, request, connected);
+  } finally { delete window.__rubiniManualSkills; }
 }
 
 async function applySkillPlan(game, request, connected) {
@@ -551,7 +588,7 @@ export const skillHelpers = `const spendingSnapshot = ${spendingSnapshot};
   const sustainTarget = ${sustainTarget};
   const partySignature = ${partySignature};
   const allocations = ${allocations};
-  const simulateSkills = ${simulateSkills};
+  const planSkillBuild = ${planSkillBuild};
   const applySkillPlan = ${applySkillPlan};`;
 
 export const skillsExpression = (nickname, request) => `(() => {

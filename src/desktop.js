@@ -129,7 +129,7 @@ if (!app.requestSingleInstanceLock()) {
           if (changingUpgrade || stoppingFarm || ['owlEnabled', 'cloverEnabled', 'millEnabled', 'raidEnabled', 'furyEnabled', 'furyMode', 'tierEnabled', 'tierSelections', 'resetTierAttempts', 'inventoryRules', 'bagPowerLimit'].some(key => key in body))
             await monitor.syncGame(id, body.resetTierAttempts === true);
           await monitor.logAction(id, 'settings', 'ok', { fields: Object.keys(body).filter(k =>
-            ['furyEnabled', 'owlEnabled', 'cloverEnabled', 'millEnabled', 'furyMode', 'inventoryMode', 'inventoryRules', 'bagThreshold', 'bagFillPercent', 'bagPowerLimit', 'huntMode', 'upgrade', 'bestiaryEnabled', 'eventsEnabled', 'streamChestEnabled',
+            ['furyEnabled', 'owlEnabled', 'cloverEnabled', 'millEnabled', 'furyMode', 'inventoryMode', 'inventoryRules', 'bagThreshold', 'bagFillPercent', 'bagPowerLimit', 'huntMode', 'upgrade', 'bestiaryEnabled', 'eventsEnabled', 'streamChestEnabled', 'waitingChestEnabled',
               'farmImprovement', 'clearPhase', 'raidEnabled', 'liveWordEnabled', 'tierEnabled', 'tierSelections', 'recoveryEnabled', 'resetTierAttempts'].includes(k)),
             values: Object.fromEntries(['huntMode', 'farmImprovement', 'clearPhase'].filter(k => k in body)
               .map(k => [k, body[k]])) });

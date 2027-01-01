@@ -14,6 +14,7 @@ import { inventoryMode, huntMode, farmImprovementEnabled } from './accounts.js';
 import { HuntMonitor } from './hunt.js';
 import { collectEventExpression } from './events.js';
 import { streamChestExpression } from './stream-chest.js';
+import { waitingChestExpression } from './waiting-chest.js';
 import { tierAttemptKey, tierResource } from './tier.js';
 import { clearHistoryExpression } from './history.js';
 import { gradeCatalog, lootExpression } from './loot.js';
@@ -175,7 +176,10 @@ export class FuryMonitor {
       const clearRecords = build === 'hunt-hybrid' && this.history
         ? (await this.history.list(id, { type: 'clear', phase: targetPhase, limit: 20 })).entries
         : [];
-      const response = await evaluatePage(page, skillsExpression(nickname, { action, build, targetPhase, clearRecords }),
+      const mode = huntMode(account);
+      const legacyMontage = build === 'hunt-damage' ? legacyMontageFor(build, mode === 'off' ? 'exp' : mode) : null;
+      const response = await evaluatePage(page, skillsExpression(nickname, { action, build, targetPhase, clearRecords,
+        legacyMontage, legacyUnlocked: account.legacyMontages || [] }),
         { awaitPromise: true, timeout: build === 'hunt-hybrid' ? 120000 : 45000 });
       if (!response?.ok) throw new Error(response?.reason || 'Simulação indisponível.');
       if (page !== this.eventPages.get(id)) throw new Error('A sessão mudou. Simule novamente.');
@@ -213,7 +217,8 @@ export class FuryMonitor {
           ...(swap && { incoming: plan.result.suggestion.incoming, outgoing: plan.result.suggestion.outgoing }) });
       if (!response?.ok) throw new Error(response?.reason || 'Não foi possível confirmar a distribuição.');
       if (applying) {
-        const montage = plan.result.build === 'hunt-hybrid' ? null : legacyMontageFor(plan.result.build, huntMode(account));
+        const montage = plan.result.build === 'hunt-hybrid' ? null :
+          plan.result.legacyMontage ?? legacyMontageFor(plan.result.build, huntMode(account));
         if (montage != null) {
           const switched = await evaluatePage(page, montageExpression(nickname, montage, account.legacyMontages),
             { awaitPromise: true, timeout: 15000 });
@@ -705,6 +710,17 @@ export class FuryMonitor {
     if (!page || !nickname) { state.streamChest = { status: 'Aguardando sessão.' }; return; }
     this.chestBusy.add(id);
     try {
+      if (account.waitingChestEnabled !== false) {
+        try {
+          const waiting = await evaluatePage(page, waitingChestExpression(nickname), { awaitPromise: true, timeout: 22000 });
+          state.waitingChest = { status: waiting?.status === 'collected' ? 'Baú de espera coletado.'
+            : waiting?.status === 'rejected' || waiting?.status === 'uncertain' ? 'Baú de espera · ' + waiting.reason
+            : waiting?.status === 'unavailable' ? 'Aguardando sessão.' : 'Aguardando baú de espera.' };
+          if (['collected', 'rejected', 'uncertain'].includes(waiting?.status))
+            await this.logAction(id, 'waiting_chest', waiting.status === 'collected' ? 'ok' : waiting.status,
+              { reason: waiting.reason });
+        } catch (error) { state.waitingChest = { status: 'Baú de espera · ' + error.message }; }
+      }
       const result = await evaluatePage(page, streamChestExpression(nickname, !!account.streamChestEnabled), { awaitPromise: true, timeout: 22000 });
       if (result?.status === 'champion_requested') {
         state.championChest = { status: 'Baú do Campeão solicitado.' };

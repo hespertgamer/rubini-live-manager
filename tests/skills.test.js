@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import vm from 'node:vm';
-import { skillsExpression, sustain } from '../src/skills.js';
+import { skillsExpression, planSkillBuild, sustain } from '../src/skills.js';
 import { clearBuildSnapshot } from '../src/clear-build.js';
 
 test('Sustain lê nós não enumeráveis e distribui pontos acima de 14 sem perder pontos', async () => {
@@ -19,6 +19,9 @@ test('Sustain lê nós não enumeráveis e distribui pontos acima de 14 sem perd
     f.game.e.herois[hero] = { nos: nodes };
     f.game.v.herois[hero] = { pontos: hero === 'Sorcerer' ? 15 : 14 };
   }
+  f.motor.juntaOTime = () => ({ dano: 1, area: 0, velocidade: 1, dano_com_frenesi: 0,
+    vida: 100, passa: 1, cura: 0, cura_fora: 1, andar: 1, moedas: 0 });
+  f.motor.timeDe = () => f.motor.juntaOTime();
   const response = await f.run({ action: 'simulate', build: 'sustain' });
   assert.equal(response.ok, true);
   assert.equal(Object.values(response.result.heroes[2].target).reduce((a, b) => a + b, 0), 15);
@@ -36,6 +39,124 @@ test('Sustain lê nós não enumeráveis e distribui pontos acima de 14 sem perd
   for (const { hero, target } of response.result.heroes) {
     for (const [name, count] of Object.entries(target)) assert.equal(f.game.e.herois[hero].nos[name], count);
   }
+});
+
+test('Sustain compara o rendimento dos pontos extras antes de aplicar', async () => {
+  const f = fixture();
+  const { game, motor } = f;
+  game.e.elenco = game.v.em_campo = Object.keys(sustain);
+  game.e.herois = {};
+  for (const [hero, minimum] of Object.entries(sustain)) {
+    game.e.herois[hero] = { nos: { ...minimum } };
+    game.v.herois[hero] = { pontos: hero === 'Sorcerer' ? 18 : 14 };
+    game.N.arvore.nos[hero] = Object.fromEntries(Object.keys(minimum).map(name => [name, Array(8).fill({})]));
+  }
+  motor.juntaOTime = (_n, sheets) => {
+    const sorcerer = sheets[2] || {};
+    return { dano: 100, area: (sorcerer.fogo >= 4 ? 0.18 : 0) +
+      (sorcerer.energia >= 8 ? 0.15 : 0), velocidade: 1, dano_com_frenesi: 0,
+      vida: 1000, passa: 1, cura: 0, cura_fora: 1, andar: 1, moedas: 0 };
+  };
+  motor.timeDe = (n, state) => motor.juntaOTime(n, state.elenco.map(hero => state.herois[hero].nos));
+  game.e.herois.Sorcerer.nos = { fogo: 2, energia: 8, gelo: 8 };
+  const { result } = await f.run({ action: 'simulate', build: 'sustain' });
+  const target = result.heroes.find(item => item.hero === 'Sorcerer').target;
+  assert.equal(target.fogo, 4);
+  assert.equal(target.energia, 6);
+  assert.equal(target.gelo, 8);
+  assert.ok(result.after.clearSeconds < result.before.clearSeconds);
+});
+
+test('Boss Dano desempata pelo tempo de hunt e aplica a distribuição escolhida', async () => {
+  const f = fixture();
+  f.motor.juntaOTime = (_n, sheets) => ({
+    dano: 100, area: sheets.reduce((sum, item) => sum + item.grupo * 0.18, 0),
+    velocidade: 1, dano_com_frenesi: 0, vida: 1000, passa: 1, cura: 0,
+    cura_fora: 1, andar: 1, moedas: 0
+  });
+  const { result } = await f.run({ action: 'simulate', build: 'boss-damage' });
+  assert.equal(result.heroes[0].target.grupo, 1);
+  assert.equal(result.heroes[1].target.grupo, 1);
+  assert.equal((await f.run({ action: 'apply', plan: result })).ok, true);
+  assert.equal(f.game.e.herois.Knight.nos.grupo, 1);
+  assert.equal(f.game.e.herois.Paladin.nos.grupo, 1);
+});
+
+test('a simulação aplica o bônus de posição uma única vez', async () => {
+  const f = fixture();
+  f.game.N.posicao = { frente_a_mais: 0.3 };
+  f.motor.visao = (_n, _c, state) => ({ herois: Object.fromEntries(state.elenco.map((hero, index) =>
+    [hero, { stats: { ...state.herois[hero].nos, frente: index === 0 ? 0.5 : 0.2 } }])) });
+  f.motor.juntaOTime = (_n, sheets) => ({
+    dano: 100, area: 0, velocidade: 1, dano_com_frenesi: 0, vida: 1000,
+    passa: 1 - (sheets[0].frente + 0.3), cura: 0, cura_fora: 1, andar: 1, moedas: 0
+  });
+  f.motor.timeDe = () => f.motor.juntaOTime(null, [{ frente: 0.2 }, {}]);
+  const { result } = await f.run({ action: 'simulate', build: 'boss-defense' });
+  assert.ok(Math.abs(result.before.resistance - result.after.resistance) < 1e-8);
+});
+
+test('Hunt automático usa a mesma distribuição da simulação manual de Hunt Dano', async () => {
+  const f = fixture();
+  f.game.e.fase.maxima = 100;
+  const phases = [];
+  const rhythm = f.motor.ritmoDaFase;
+  f.motor.ritmoDaFase = (n, time, phase) => { phases.push(phase); return rhythm(n, time); };
+  const { result } = await f.run({ action: 'simulate', build: 'hunt-damage' });
+  const manualPhases = [...phases];
+  phases.length = 0;
+  const automatic = await planSkillBuild(f.game, f.motor, { build: 'hunt-damage', automatic: true,
+    targetPhase: 72, metric: 'exp' });
+  assert.equal(automatic.referencePhase, result.referencePhase);
+  assert.ok(phases.every(phase => phase === 72 || phase === result.referencePhase));
+  assert.ok(manualPhases.includes(result.referencePhase));
+  assert.ok(phases.includes(result.referencePhase));
+  assert.equal(JSON.stringify(automatic.heroes.map(item => item.target)),
+    JSON.stringify(result.heroes.map(item => item.target)));
+});
+
+test('Hunt Dano manual simula a montagem Legacy usada pela automação sem alterar o jogo', async () => {
+  const f = fixture();
+  f.game.e.legacy = { montagem: 1, acesas: [1], montagens: [[2], null, null] };
+  f.game.v.legacy = { montagens: [{ n: 0, pode: true }, { n: 1, em_uso: true }] };
+  const view = f.motor.visao;
+  f.motor.ritmoDaFase = (_n, time) => ({ segundos_por_fase: 1000000 / time.dano, ondas: 1, fases: 1 });
+  f.motor.visao = (n, c, state) => {
+    const result = view(n, c, state);
+    if (state.legacy.acesas.includes(2))
+      for (const hero of Object.values(result.herois)) hero.stats = { ...hero.stats, solo: 0 };
+    return result;
+  };
+  const manual = (await f.run({ action: 'simulate', build: 'hunt-damage', legacyMontage: 0 })).result;
+  const projected = structuredClone({ ...f.game, cmd: undefined });
+  projected.e.legacy = { montagem: 0, acesas: [2], montagens: [null, [1], null] };
+  const automatic = await planSkillBuild(projected, f.motor, { build: 'hunt-damage', automatic: true });
+  assert.equal(JSON.stringify(manual.heroes.map(item => item.target)),
+    JSON.stringify(automatic.heroes.map(item => item.target)));
+  assert.equal(manual.heroes[0].target.grupo, 1);
+  assert.deepEqual(f.game.e.legacy.acesas, [1]);
+  assert.equal((await f.run({ action: 'apply', plan: manual })).ok, true);
+});
+
+test('Hunt escolhe Fogo 4 em vez de Energia 8 quando o clear empata e a área aumenta', async () => {
+  const f = fixture();
+  const { game, motor } = f;
+  game.e.elenco = game.v.em_campo = ['Sorcerer'];
+  game.e.herois = { Sorcerer: { nos: { fogo: 3, energia: 8, gelo: 5 } } };
+  game.v.herois = { Sorcerer: { pontos: 16 } };
+  game.N.arvore.nos = { Sorcerer: { fogo: Array(4).fill({}), energia: Array(8).fill({}), gelo: Array(5).fill({}) } };
+  motor.juntaOTime = (_n, [s]) => ({
+    dano: s.gelo === 5 ? 110 : 100, area: 100 * ((s.fogo >= 4 ? 0.18 : 0) +
+      (s.energia >= 5 ? 0.12 : 0) + (s.energia >= 8 ? 0.15 : 0)),
+    velocidade: 1, dano_com_frenesi: 0, vida: 1000, passa: 1,
+    cura: 0, cura_fora: 1, andar: 1, moedas: 0
+  });
+  motor.timeDe = (n, state) => motor.juntaOTime(n, [state.herois.Sorcerer.nos]);
+  motor.ritmoDaFase = () => ({ segundos_por_fase: 20, ondas: 1, fases: 1 });
+  const { result } = await f.run({ action: 'simulate', build: 'hunt-damage' });
+  assert.equal(result.heroes[0].target.fogo, 4);
+  assert.equal(result.heroes[0].target.energia, 7);
+  assert.equal(result.heroes[0].target.gelo, 5);
 });
 
 function fixture() {

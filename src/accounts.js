@@ -25,7 +25,7 @@ export function farmImprovementEnabled(account) {
 export function accountView(account, state = {}) {
   const { bridgeToken, bestiaryProgress, bestiaryHistory, tierAttempts, tierLegacyRechecked, ...preferences } = account;
   const { farmImprovement: farmImprovementRuntime, ...runtime } = state;
-  return { ...runtime, ...preferences, huntMode: huntMode(account),
+  return { ...runtime, ...preferences, waitingChestEnabled: account.waitingChestEnabled !== false, huntMode: huntMode(account),
     huntKeepBuild: account.huntKeepBuild === true,
     clearPhase: account.clearPhase ?? 'latest', farmImprovement: account.farmImprovement === true,
     farmImprovementRuntime };
@@ -195,6 +195,7 @@ export class AccountStore {
     if ('clearPhase' in changes) account.clearPhase = changes.clearPhase;
     if (typeof changes.eventsEnabled === 'boolean') account.eventsEnabled = changes.eventsEnabled;
     if (typeof changes.streamChestEnabled === 'boolean') account.streamChestEnabled = changes.streamChestEnabled;
+    if (typeof changes.waitingChestEnabled === 'boolean') account.waitingChestEnabled = changes.waitingChestEnabled;
     if (typeof changes.liveWordEnabled === 'boolean') account.liveWordEnabled = changes.liveWordEnabled;
     if (typeof changes.tierEnabled === 'boolean') account.tierEnabled = changes.tierEnabled;
     if ('tierSelections' in changes) account.tierSelections = changes.tierSelections;

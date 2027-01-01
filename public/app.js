@@ -1002,7 +1002,7 @@ const historyPhase = document.querySelector('#history-phase');
 const historyEntries = document.querySelector('#history-entries');
 const actionLabels = {
   legacy: 'Legacy Board', skills: 'Build de habilidades', phase_change: 'Troca de fase',
-  raid: 'Entrada na raid', fury: 'Fury', tier: 'Auto tier', event: 'Coleta de evento', stream_chest: 'Stream Chest', live_word: 'Palavra da live', recovery: 'Reconexão',
+  raid: 'Entrada na raid', fury: 'Fury', tier: 'Auto tier', event: 'Coleta de evento', stream_chest: 'Stream Chest', waiting_chest: 'Baú de espera', live_word: 'Palavra da live', recovery: 'Reconexão',
   bestiary_lock: 'Bloqueio do avanço automático', bestiary_phase: 'Troca de fase do bestiário',
   hunt_exp: 'Hunt por EXP', hunt_gold: 'Hunt por Gold', hunt_bag: 'Hunt por Bag',
   hunt_upgrade: 'Hunt por Melhoria',
@@ -1501,7 +1501,7 @@ function workspaceKey(a) {
     a.identity?.tierCatalog, a.raidEnabled, a.furyEnabled, a.furyMode, a.inventoryMode, a.bagsEnabled,
     a.bagThreshold, a.bagFillPercent, a.bagPowerLimit, a.inventoryRules,
     a.huntMode, a.upgrade, a.farmImprovement, a.clearPhase, a.owlEnabled, a.cloverEnabled, a.millEnabled,
-    a.eventsEnabled, a.streamChestEnabled, a.liveWordEnabled, a.tierEnabled, a.tierSelections, a.recoveryEnabled, activeTab]);
+    a.eventsEnabled, a.streamChestEnabled, a.waitingChestEnabled, a.liveWordEnabled, a.tierEnabled, a.tierSelections, a.recoveryEnabled, activeTab]);
 }
 function openTab(key) {
   activeTab = key;
@@ -1569,7 +1569,7 @@ function renderWorkspace() {
     const headingText = el('div');
     headingText.append(el('h3', 'Automações'), el('p', 'Controle os recursos desta conta.', 'section-help'));
     heading.append(headingText, live(el('span', '', 'automation-count'), a => {
-      const enabled = ['furyEnabled', 'raidEnabled', 'eventsEnabled', 'streamChestEnabled',
+      const enabled = ['furyEnabled', 'raidEnabled', 'eventsEnabled', 'streamChestEnabled', 'waitingChestEnabled',
         'liveWordEnabled', 'tierEnabled', 'owlEnabled', 'cloverEnabled', 'millEnabled'].filter(key => a[key]).length;
       return enabled + ' ativas';
     }));
@@ -1580,6 +1580,8 @@ function renderWorkspace() {
         ? a.raidStatus || 'Aguardando conexão com o jogo.' : 'Entra quando o jogo abre a chamada da raid.'),
       blessingSettings(account),
       bagSetting(account), eventSetting(account), streamChestSetting(account),
+      setting(account, 'Coletar baú de espera', 'waitingChestEnabled', a => a.waitingChestEnabled
+        ? a.waitingChest?.status || 'Aguardando baú de espera.' : 'Abre o baú quando o contador termina.'),
       setting(account, 'Responder à palavra da live', 'liveWordEnabled', a => a.liveWordEnabled
         ? a.liveWord || 'Aguardando transmissão e jogo.' : 'Lê a palavra na Twitch e envia uma vez por rodada.'),
       autoTierSetting(account),

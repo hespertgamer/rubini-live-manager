@@ -1,6 +1,6 @@
 import { legacyMontageFor, switchLegacyMontage } from './legacy-montage.js';
 
-export function huntSkillKey(game, state, build) {
+export function huntSkillKey(game, state, build, destination) {
   const lineup = game.v.em_campo;
   // Farm damage depends on the party and equipment, while defense uses the phase duration.
   return JSON.stringify([build, build === 'hunt-defense' ? state.fase.atual : null,
@@ -12,6 +12,7 @@ export function huntSkillKey(game, state, build) {
 export function updateHuntSkills(watcher, cycle, frame, build, destination) {
   // Preserve both skill trees and the active Legacy montage for the whole hunt.
   if (cycle.settings.keepBuild) return true;
+  if (window.__rubiniManualSkills) return false;
   const revision = cycle.skillRevision ?? 0;
   // XP and Gold use only Hunt Dano and Sustain during the improvement cycle.
   if (['exp', 'gold'].includes(cycle.settings.farmMode) && !['hunt-damage', 'sustain'].includes(build)) return false;
@@ -49,7 +50,7 @@ export function updateHuntSkills(watcher, cycle, frame, build, destination) {
   cycle.skillBuild = build;
   cycle.skillReady = false;
   cycle.skillError = null;
-  const current = () => !cycle.settings.keepBuild && (cycle.skillRevision ?? 0) === revision &&
+  const current = () => !window.__rubiniManualSkills && !cycle.settings.keepBuild && (cycle.skillRevision ?? 0) === revision &&
     window.__rubiniUpgrade === watcher && watcher.upgradeCycle === cycle &&
     frame.contentWindow.RI.jogo === game && !game.parado && Date.now() < watcher.expires &&
     window.SITE?.estadoDaSessao?.()?.nick?.trim().toLowerCase() === watcher.nickname;
@@ -57,10 +58,16 @@ export function updateHuntSkills(watcher, cycle, frame, build, destination) {
     ? build === 'sustain' ? cycle.phase != null && !cycle.returning : cycle.returning || (cycle.phase == null && cycle.preparing)
     : build === 'hunt-defense' ? cycle.collecting && cycle.drop == null : cycle.phase == null);
   const cache = cycle.skillPlans ||= new Map();
-  const key = huntSkillKey(game, game.e, build);
+  const key = huntSkillKey(game, game.e, build, destination);
   const prepare = async (snapshot, type, cacheKey) => {
-    if (cache.has(cacheKey)) return cache.get(cacheKey);
-    const result = await simulateSkills(snapshot, motor, { build: type, automatic: true, valid: active });
+    const cached = cache.get(cacheKey);
+    // A manual application may have changed the trees since the cached plan
+    // was applied. Recalculate from the current trees in that case.
+    if (cached && cached.heroes.every(({ hero, target }) =>
+      Object.entries(target).every(([name, count]) => snapshot.e.herois[hero].nos[name] === count))) return cached;
+    // The Hunt has already confirmed the Legacy switch above. Utilities
+    // projects that same montage on a detached state before calling this planner.
+    const result = await planSkillBuild(snapshot, motor, { build: type, automatic: true, valid: active });
     if (result && active()) {
       for (const [id, plan] of cache) if (plan.build === type) cache.delete(id);
       cache.set(cacheKey, result);
@@ -69,7 +76,7 @@ export function updateHuntSkills(watcher, cycle, frame, build, destination) {
   };
   const run = async () => {
     const plan = await prepare(game, build, key);
-    if (!plan || !active() || huntSkillKey(game, game.e, build) !== key) return;
+    if (!plan || !active() || huntSkillKey(game, game.e, build, destination) !== key) return;
     const heroes = plan.heroes.map(item => ({ ...item,
       current: readSkillCounts(game.e.herois[item.hero].nos, game.N.arvore.nos[item.hero]) }));
     const changed = heroes.some(item => Object.keys(item.target).some(name => item.current[name] !== item.target[name]));
@@ -88,7 +95,7 @@ export function updateHuntSkills(watcher, cycle, frame, build, destination) {
         watcher.skillPending = false;
       }
     }
-    if (!active() || huntSkillKey(game, game.e, build) !== key) return;
+    if (!active() || huntSkillKey(game, game.e, build, destination) !== key) return;
     // Only release the farm selection after the game confirms every tree.
     cycle.skillReady = heroes.every(item => Object.entries(item.target).every(([name, count]) => {
       const nodes = game.v.herois[item.hero].nos?.[name];
@@ -98,7 +105,8 @@ export function updateHuntSkills(watcher, cycle, frame, build, destination) {
     if (cycle.skillReady && cycle.pendingSkillLog === build) {
       const history = window.__rubiniClearHistory;
       if (history?.game === game) {
-        history.recordAction?.('skills', 'confirmada', { build });
+        history.recordAction?.('skills', 'confirmada', { build, phase: plan.referencePhase,
+          perEpisode: plan.perEpisode, targets: Object.fromEntries(heroes.map(item => [item.hero, item.target])) });
         cycle.pendingSkillLog = null;
       }
     }

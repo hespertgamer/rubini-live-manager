@@ -241,13 +241,15 @@ function skillsPanel(account) {
     }
     const summary = el('div', null, 'legacy-summary');
     const apply = el('button', 'Aplicar à party');
-    apply.disabled = result.heroes.every(item => item.rows.every(branch =>
+    apply.disabled = !result.legacyNeedsSwitch && result.heroes.every(item => item.rows.every(branch =>
       item.current[branch.name] === item.target[branch.name]));
     const points = result.heroes.reduce((sum, item) => sum + item.points, 0);
     summary.append(el('strong', points + ' pontos · ' + result.lineup.join(' · ')),
       el('span', result.build === 'sustain' ? skillProfiles[result.build] : legacyNumber.format(result.tested) + ' distribuições avaliadas'), apply);
     const hybrid = result.build === 'hunt-hybrid';
     preview.replaceChildren(summary, el('p', phaseLabel(hybrid ? result.referencePhase : result.phase, result.perEpisode)), skillComparison(result));
+    if (result.legacyMontage != null)
+      summary.after(el('p', 'Simulação com a montagem Legacy ' + (result.legacyMontage + 1) + '.'));
     if (hybrid) {
       const seconds = value => legacyNumber.format(value) + ' s';
       const life = stats => Number.isFinite(stats.minimumLife) ? legacyNumber.format(Math.max(0, stats.minimumLife)) + ' de vida' : 'indeterminada';
