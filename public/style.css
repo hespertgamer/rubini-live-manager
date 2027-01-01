@@ -206,6 +206,23 @@ form { display: grid; gap: 8px; }
 .hunt-options button[aria-pressed="true"] { border-color: var(--accent); color: var(--accent); background: #30251f; }
 .hunt-details { border-top: 1px solid var(--border); padding-top: 14px; width: 100%; }
 .hunt-details .setting { width: 100%; }
+.hunt-keep-build {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  width: 100%;
+  min-width: 0;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--raised);
+  font-size: 14px;
+  font-weight: 650;
+  line-height: 1.45;
+  cursor: pointer;
+}
+.hunt-keep-build input[type=checkbox] { margin-top: 2px; }
+.hunt-keep-build span { min-width: 0; overflow-wrap: anywhere; }
 .farm-phase-choices { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 24px; }
 .farm-phase-choices label {
   display: flex;
@@ -686,4 +703,28 @@ main { max-width: 1800px; }
   .analyzer-average-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .analyzer-averages { overflow-x: auto; }
   .analyzer-table { min-width: 420px; }
+}
+#tier-history-dialog {
+  width: min(1200px, 95vw);
+  max-width: 95vw;
+}
+#tier-history-entries {
+  overflow: auto;
+  max-height: 68vh;
+}
+.tier-history-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.9rem;
+}
+.tier-history-table th, .tier-history-table td {
+  padding: 0.55rem;
+  text-align: left;
+  border-bottom: 1px solid #465064;
+  white-space: nowrap;
+}
+.tier-history-table th {
+  position: sticky;
+  top: 0;
+  background: #202633;
 }

@@ -69,7 +69,7 @@ export class HuntMonitor {
         previous?.furyDuration === projection.fury?.duration && previous?.furyCooldown === projection.fury?.cooldown);
       if (previous?.nickname === nickname && previous.nextAt > this.now() && sameBoosts) return;
       const montage = legacyMontageFor(null, mode);
-      if (montage != null && state.identity?.legacy && state.identity.legacy.montage !== montage) {
+      if (!account.huntKeepBuild && montage != null && state.identity?.legacy && state.identity.legacy.montage !== montage) {
         const switched = await this.evaluate(page, montageExpression(nickname, montage, account.legacyMontages),
           { awaitPromise: true, timeout: 15000 });
         if (!switched?.ok) {

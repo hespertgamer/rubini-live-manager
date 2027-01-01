@@ -15,6 +15,19 @@ import { buyBlessing, canBuyBlessing } from '../src/owl.js';
 import { nextBagStep, bagExpression } from '../src/bags.js';
 import { RecoveryMonitor, RECOVERY_INTERVAL_MS } from '../src/recovery.js';
 
+test('registra mudanças e motivos de bloqueio da Hunt por Melhoria sem repetir', async () => {
+  const events = [];
+  const monitor = new FuryMonitor({}, { action: (...args) => events.push(args) });
+  await monitor.logUpgradeStatus('a', 'Indo ao farm.');
+  await monitor.logUpgradeStatus('a', 'Indo ao farm.');
+  await monitor.logUpgradeStatus('a', 'Comando recusado pelo jogo. Confira o jogo e reative a hunt.');
+  await monitor.logUpgradeStatus('b', 'Indo ao farm.');
+  assert.deepEqual(events.map(([id, action, status]) => [id, action, status]), [
+    ['a', 'hunt_upgrade', 'estado'], ['a', 'hunt_upgrade', 'bloqueada'], ['b', 'hunt_upgrade', 'estado']
+  ]);
+  assert.match(events[1][3].reason, /recusado pelo jogo/);
+});
+
 test('registra a leitura inicial e alterações do contador por conta, sem repetir a mesma leitura', async () => {
   const events = [];
   const monitor = new FuryMonitor({}, { action: (...args) => events.push(args) });
@@ -66,6 +79,8 @@ test('cadastro persiste contas e preferências', async () => {
     }));
     for (const huntMode of ['bag', 'gold', 'exp']) await store.update(account.id, { huntMode });
     await assert.rejects(store.update(account.id, { farmImprovement: 'true' }));
+    await assert.rejects(store.update(account.id, { huntKeepBuild: 'true' }));
+    await store.update(account.id, { huntKeepBuild: true });
     await assert.rejects(store.update(account.id, { clearPhase: 'both' }));
     await store.update(account.id, { farmImprovement: true, clearPhase: 'won', cloverEnabled: true });
     const farm = (await new AccountStore(directory).load()).get(account.id);
@@ -76,6 +91,7 @@ test('cadastro persiste contas e preferências', async () => {
       farmImprovement: { active: true, status: 'Aguardando bag' }, identity: { connected: true }
     });
     assert.equal(view.farmImprovement, true);
+    assert.equal(view.huntKeepBuild, true);
     assert.equal(view.clearPhase, 'won');
     assert.equal(view.farmImprovementRuntime.status, 'Aguardando bag');
     assert.equal(view.identity.connected, true);
@@ -250,7 +266,7 @@ test('hunts por EXP, Gold e Bag reavaliam a cada minuto e trocam só quando nece
     assert.equal(game.e.fase.atual, phase);
     assert.equal(state.hunt.rate, rate);
     assert.equal(logs.at(-1)[1], 'hunt_' + mode);
-    assert.equal(state.hunt.nextAt, clock + HUNT_INTERVAL_MS);
+    assert.equal(state.hunt.nextAt, clock + HUNT_INTERVAL_MS, JSON.stringify(state.hunt));
     const field = mode === 'gold' ? 'moedas' : 'bags';
     game.v.ritmo[field] = rate;
     clock += HUNT_INTERVAL_MS;
@@ -293,6 +309,22 @@ test('hunts por EXP, Gold e Bag reavaliam a cada minuto e trocam só quando nece
   assert.equal(game.e.fase.atual, 7);
   await refresh(1, 147);
   assert.equal(game.e.fase.atual, 3);
+  account.huntKeepBuild = true;
+  state.identity.legacy = { montage: 2 };
+  frame.contentWindow.MotorRubiniIdle.ritmoDaFase = () => ({ xp: 100, moedas: 100 });
+  const evaluate = monitor.evaluate;
+  let montageCalls = 0;
+  monitor.evaluate = (...args) => {
+    if (args[1].includes('usar_montagem')) montageCalls++;
+    return evaluate(...args);
+  };
+  clock += HUNT_INTERVAL_MS;
+  for (const mode of ['exp', 'gold']) {
+    account.huntMode = mode;
+    await tick();
+    assert.equal(state.hunt.nextAt, clock + HUNT_INTERVAL_MS, JSON.stringify(state.hunt));
+  }
+  assert.equal(montageCalls, 0);
 });
 
 test('tentativa antiga só pode ser reavaliada uma vez', async () => {

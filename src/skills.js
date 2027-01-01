@@ -479,9 +479,28 @@ async function applySkillPlan(game, request, connected) {
     lineup.every((hero, index) => game.v.em_campo[index] === hero) &&
     heroes.every(({ hero, points }) => game.v.herois[hero].pontos === points &&
       Object.entries(expected.get(hero)).every(([name, count]) => game.e.herois[hero].nos[name] === count));
-  if (!matches() || game.e.fase.atual !== plan.phase ||
-      partySignature(game.e, [...plan.lineup, ...plan.bench]) !== plan.signature)
-    return { ok: false, reason: 'A formação, a fase, o equipamento ou os pontos mudaram. Simule novamente.' };
+  const stale = reason => ({ ok: false, reason: reason + ' Simule novamente.' });
+  if (game.v.em_campo.length !== lineup.length ||
+      lineup.some((hero, index) => game.v.em_campo[index] !== hero))
+    return stale('A formação mudou.');
+  // Hunt Dano always optimizes the same reference phase. Only a proposed
+  // substitution depends on a reserve hero's current build.
+  const huntDamage = plan.build === 'hunt-damage';
+  if (!huntDamage && game.e.fase.atual !== plan.phase) return stale('A fase mudou.');
+  const names = [...plan.lineup, ...plan.bench];
+  const [legacy, saved] = JSON.parse(plan.signature);
+  const [liveLegacy, live] = JSON.parse(partySignature(game.e, names));
+  if (JSON.stringify(legacy) !== JSON.stringify(liveLegacy)) return stale('O Legacy Board mudou.');
+  for (const [index, hero] of names.entries()) {
+    if (huntDamage && !lineup.includes(hero) && hero !== swap?.incoming) continue;
+    const [level, equip, outfit, tree] = saved[index];
+    const [newLevel, newEquip, newOutfit, newTree] = live[index];
+    if (level !== newLevel) return stale('O nível de ' + hero + ' mudou.');
+    if (JSON.stringify(equip) !== JSON.stringify(newEquip) || outfit !== newOutfit)
+      return stale('O equipamento ou a aparência de ' + hero + ' mudou.');
+    if (JSON.stringify(tree) !== JSON.stringify(newTree)) return stale('As habilidades de ' + hero + ' mudaram.');
+  }
+  if (!matches()) return stale('Os pontos disponíveis ou a conexão com a conta mudaram.');
   if (swap && (game.e.elenco[swap.slot] !== swap.outgoing || game.v.grupo?.pode_trocar === false))
     return { ok: false, reason: 'A troca está indisponível durante boss ou raid. Tente após o combate.' };
   const steps = [];

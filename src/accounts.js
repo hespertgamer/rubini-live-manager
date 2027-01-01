@@ -26,6 +26,7 @@ export function accountView(account, state = {}) {
   const { bridgeToken, bestiaryProgress, bestiaryHistory, tierAttempts, tierLegacyRechecked, ...preferences } = account;
   const { farmImprovement: farmImprovementRuntime, ...runtime } = state;
   return { ...runtime, ...preferences, huntMode: huntMode(account),
+    huntKeepBuild: account.huntKeepBuild === true,
     clearPhase: account.clearPhase ?? 'latest', farmImprovement: account.farmImprovement === true,
     farmImprovementRuntime };
 }
@@ -133,11 +134,14 @@ export class AccountStore {
     const previousUpgrade = account.upgrade, previousHunt = account.huntMode;
     const previousUpgradeRevision = account.upgradeRevision;
     const previousFarmImprovement = account.farmImprovement;
+    const previousHuntKeepBuild = account.huntKeepBuild;
     const previousClearPhase = account.clearPhase;
     if ('clearPhase' in changes && !['latest', 'won'].includes(changes.clearPhase))
       throw new Error('Escolha a fase mais alta liberada ou a mais alta vencida.');
     if ('farmImprovement' in changes && typeof changes.farmImprovement !== 'boolean')
       throw new Error('Selecione se deseja buscar a bag de melhoria durante o farm.');
+    if ('huntKeepBuild' in changes && typeof changes.huntKeepBuild !== 'boolean')
+      throw new Error('Selecione se deseja manter a build durante a Hunt.');
     if ('cloverEnabled' in changes && typeof changes.cloverEnabled !== 'boolean')
       throw new Error('Selecione se deseja comprar a Bênção do Trevo automaticamente.');
     if ('millEnabled' in changes && typeof changes.millEnabled !== 'boolean')
@@ -187,6 +191,7 @@ export class AccountStore {
       account.upgradeRevision = randomUUID();
     }
     if ('farmImprovement' in changes) account.farmImprovement = changes.farmImprovement;
+    if ('huntKeepBuild' in changes) account.huntKeepBuild = changes.huntKeepBuild;
     if ('clearPhase' in changes) account.clearPhase = changes.clearPhase;
     if (typeof changes.eventsEnabled === 'boolean') account.eventsEnabled = changes.eventsEnabled;
     if (typeof changes.streamChestEnabled === 'boolean') account.streamChestEnabled = changes.streamChestEnabled;
@@ -201,6 +206,8 @@ export class AccountStore {
     try {
       await this.save();
     } catch (error) {
+      if ('huntKeepBuild' in changes && account.huntKeepBuild === changes.huntKeepBuild)
+        account.huntKeepBuild = previousHuntKeepBuild;
       if ('farmImprovement' in changes && account.farmImprovement === changes.farmImprovement)
         account.farmImprovement = previousFarmImprovement;
       if ('clearPhase' in changes && account.clearPhase === changes.clearPhase)

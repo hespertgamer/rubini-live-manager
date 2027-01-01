@@ -100,7 +100,7 @@ export function clearHistoryBridge(action, nickname, acknowledgement = null, bin
   if (!game?.N?.fases || !Array.isArray(ri.ouvintesDeEvento)) return null;
   const key = '__rubiniClearHistory';
   let observer = globalThis[key];
-  if (!observer || observer.game !== game || observer.version !== 11 ||
+  if (!observer || observer.game !== game || observer.version !== 12 ||
       (frame.contentWindow.SITE?.servidorDoJogo && typeof game.trocaOEstado === 'function' && !observer.detachSync)) {
     const previous = observer?.game === game ? observer : null;
     if (observer) {
@@ -110,11 +110,12 @@ export function clearHistoryBridge(action, nickname, acknowledgement = null, bin
       const i = observer.listeners.indexOf(observer.listener);
       if (i >= 0) observer.listeners.splice(i, 1);
     }
-    observer = { version: 11, game, listeners: ri.ouvintesDeEvento,
+    observer = { version: 12, game, listeners: ri.ouvintesDeEvento,
       entries: previous?.entries || [], seq: previous?.seq || 0,
       pendingBags: previous?.pendingBags || new Map(),
       bagOrigins: previous?.bagOrigins || new Map(),
       legendaryBags: previous?.legendaryBags || new Set(),
+      luckyStoneBags: previous?.luckyStoneBags || new Set(),
       lastPeek: previous?.lastPeek || 0,
       phase: previous?.phase ?? game.e?.fase?.atual ?? null, started: previous?.started ?? null,
       session: previous?.session || Date.now() + '-' + Math.random() };
@@ -177,6 +178,21 @@ export function clearHistoryBridge(action, nickname, acknowledgement = null, bin
         if (!Number.isFinite(power) && !Number.isSafeInteger(slots)) return [name];
         return [{ name, power, slots }];
       });
+      const isLuckyStone = value => typeof value === 'string' &&
+        /^(?:lucky[ _-]*stone|pedra[ _-]*(?:da[ _-]*)?sorte)$/i.test(value.trim());
+      const recordLuckyStone = origin => {
+        const id = origin.bagId;
+        if (id != null) {
+          if (observer.luckyStoneBags.has(id)) return;
+          observer.luckyStoneBags.add(id);
+          if (observer.luckyStoneBags.size > 500) observer.luckyStoneBags.delete(observer.luckyStoneBags.values().next().value);
+        }
+        observer.recordAction('lucky_stone_drop', 'ok', { ...origin, items: ['Lucky Stone'] });
+      };
+      if (isLuckyStone(event.tipo) || event.tipo === 'lucky_stone_drop') {
+        recordLuckyStone({ bagId: event.bag?.id, phase: event.fase ?? game.e?.fase?.atual });
+        return;
+      }
       if (event.tipo === 'bag' || event.tipo === 'bag_aberta') {
         // Wake the manager for ordinary bags too, so the sidebar counter follows the game.
         if (observer.binding) {
@@ -212,7 +228,15 @@ export function clearHistoryBridge(action, nickname, acknowledgement = null, bin
           .map(rank => String(rank.nome ?? rank.id).toLowerCase());
         const legendaryRank = rankNames.findIndex(name => ['dourado', 'legendary', 'lendario', 'lendário'].includes(name));
         const highGrades = ['dourado', 'legendary', 'lendario', 'lendário', 'sanguine', 'grand_sanguine', 'grand sanguine'];
-        const items = event.itens?.length ? event.itens : bag?.itens;
+        const items = event.itens?.length ? event.itens : bag?.itens?.length ? bag.itens : queuedBag?.itens;
+        const hasLuckyStone = Array.isArray(items) && items.some(item => {
+          const copy = item?.id != null ? game.e?.bolsa?.find(entry => entry.id === item.id) : null;
+          const base = game.config?.itens?.itens?.find(entry => entry.id === (item?.base ?? copy?.base));
+          return [item, item?.nome, item?.name, item?.id, item?.base, copy?.nome, copy?.base,
+            base?.nome, base?.nome_en].some(isLuckyStone);
+        });
+        if (hasLuckyStone || [event, bag, queuedBag].some(source =>
+          source?.lucky_stone === true || source?.lucky_stone > 0)) recordLuckyStone(origin);
         const legendary = (Array.isArray(items) ? items : []).flatMap(item => {
           const copy = game.e?.bolsa?.find(entry => entry.id === item?.id);
           const base = game.config?.itens?.itens?.find(entry => entry.id === item?.base);

@@ -130,6 +130,31 @@ test('registra os itens da bag garantida na fila ou quando ela é aberta', () =>
   assert.equal(peek().entries[0].action, 'bags_reveal');
 });
 
+test('registra Lucky Stone uma vez por bag, inclusive quando a pedra só aparece na abertura', () => {
+  const listeners = [];
+  const game = {
+    N: { fases: { por_regiao: 10 } },
+    config: { itens: { itens: [{ id: 'gem', nome_en: 'Lucky Stone' }] } },
+    e: { bags: [{ id: 1, itens: [{ base: 'gem' }] }] }
+  };
+  const frame = { src: '/jogo/jogo.html', contentWindow: { RI: { jogo: game, ouvintesDeEvento: listeners } } };
+  const context = { URL, Date, Math, setTimeout: () => 1, clearTimeout() {},
+    window: { SITE: { estadoDaSessao: () => ({ logado: true, nick: 'Conta' }) } },
+    location: { origin: 'https://rubini.live', pathname: '/jogos/', href: 'https://rubini.live/jogos/' },
+    document: { querySelectorAll: () => [frame] } };
+  const peek = () => vm.runInNewContext(clearHistoryExpression('peek', 'Conta'), context);
+  peek();
+  const emit = event => listeners[0](event, false, game);
+  emit({ tipo: 'bag', bag: { id: 1, fase: 12 } });
+  emit({ tipo: 'bag_aberta', bag: { id: 1 }, itens: [{ nome: 'Lucky Stone' }] });
+  emit({ tipo: 'bag', bag: { id: 2, fase: 13 } });
+  emit({ tipo: 'bag_aberta', bag: { id: 2 }, itens: [{ base: 'lucky_stone' }, { nome: 'Lucky Stone' }] });
+  emit({ tipo: 'bag', bag: { id: 3, itens: [{ nome: 'Lucky Stone Fragment' }] } });
+  const drops = peek().entries;
+  assert.deepEqual(Array.from(drops, drop => drop.action), ['lucky_stone_drop', 'lucky_stone_drop']);
+  assert.deepEqual(Array.from(drops, drop => drop.details.phase), [12, 13]);
+});
+
 test('mede a fase desde a troca e a repetição desde o clear anterior', () => {
   let clock = 1000;
   class ClockDate extends Date {

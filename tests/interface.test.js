@@ -43,6 +43,21 @@ class Element {
   style = { setProperty() {} };
 }
 
+test('enfileira os sons de Legendary e Lucky Stone sem repetir a mesma contagem', async () => {
+  const played = [];
+  const context = vm.createContext({ Audio: class {
+    constructor(file) { this.file = file; }
+    async play() { played.push(this.file); this.onended(); }
+  } });
+  const app = await readFile(new URL('../public/app.js', import.meta.url), 'utf8');
+  vm.runInContext(app.slice(app.indexOf('const dropSounds ='), app.indexOf('async function refresh()')), context);
+  const accounts = [{ id: 'a', legendaryAlerts: 1, luckyStoneAlerts: 1 }, { id: 'b', luckyStoneAlerts: 1 }];
+  context.playDropAlerts(accounts);
+  context.playDropAlerts(accounts);
+  await vm.runInContext('dropPlayback', context);
+  assert.deepEqual(played, ['assets/legendary.mp3', 'assets/lucky-stone.mp3', 'assets/lucky-stone.mp3']);
+});
+
 test('interface alterna contas e seções sem reconstruir controles a cada atualização', async () => {
   const nodes = new Map();
   const rootClasses = new Set();

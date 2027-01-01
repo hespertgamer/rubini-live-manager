@@ -18,6 +18,8 @@ Para importar uma sessão externa, use um diretório de dados dedicado e habilit
 
 ## Hunt
 
+Em Hunt por XP, Gold e Melhoria, marque **Não alterar a build enquanto a Hunt estiver ativa** para preservar as árvores de habilidades e a montagem do Legacy durante o farm e a melhoria. A opção é compartilhada entre os três modos por conta. A troca de equipamento necessária para melhorar itens continua ativa.
+
 O cartão da conta mostra a hunt atual e até três fases recomendadas por XP/min, moedas/min e bags/min. Cada posição representa um episódio diferente. A XP geral acompanha o herói com menor ganho. A XP individual e as moedas ganhas aparecem após 60 segundos de combate observado. As bags exigem também dois clears. O manager usa os últimos 15 minutos com a mesma formação, equipamentos, habilidades, velocidade e bônus. As amostras ficam no armazenamento local do navegador para reutilização após recarregar o jogo, quando esse armazenamento está disponível.
 
 O tema Berserk acompanha o Berserk da conta selecionada e volta ao tema normal quando o multiplicador retorna a 1 ou a sessão desconecta.
@@ -34,7 +36,7 @@ Na aba **Hunt**, selecione **Por EXP**, **Por Gold** ou **Por Bag** e clique em 
 
 Em **Hunt por XP** ou **Hunt por Gold**, marque **Fase mais alta liberada** ou **Fase mais alta vencida** para buscar a bag de melhoria com Sustain quando faltar uma bag para a garantia. A escolha é salva por conta. Sustain exige Knight, Druid e Sorcerer com 14 pontos cada. Após a melhoria e a conclusão das compras e da forja em andamento, o manager restaura Hunt Dano e volta à fase de origem.
 
-Em **Automações**, Coruja, Trevo e Moinho têm controles independentes. Quando uma bênção habilitada expira, o manager compra uma hora e aguarda a próxima expiração. A compra ocorre em qualquer fase e build, inclusive com a Hunt desligada. Os tiers continuam sendo tentados após vitória com Sustain na fase escolhida. O cartão mostra o tempo restante e o histórico registra os gastos.
+Em **Automações**, Coruja, Trevo e Moinho têm controles independentes. Quando uma bênção habilitada expira, o manager compra uma hora e aguarda a próxima expiração. A compra ocorre em qualquer fase e build, inclusive com a Hunt desligada. O cartão mostra o tempo restante e o histórico registra os gastos.
 
 ## Reconexão em manutenção
 
@@ -80,9 +82,9 @@ O manager confere novamente o preço, a sessão e o tabuleiro antes de enviar os
 
 ## Auto tier
 
-Em **Configurar auto tier por personagem**, selecione o personagem e marque os espaços desejados. Ative **Auto tier** na conta. O manager verifica a peça equipada e usa uma cópia compatível não marcada pelo jogo como gasto sensível.
+Em **Configurar auto tier por personagem**, selecione o personagem e marque os espaços desejados. Ative **Auto tier** na conta. O manager verifica a peça equipada e usa uma cópia compatível não marcada pelo jogo como gasto sensível. As listas de proteção por modelo ou raridade impedem a venda e o desmanche e permitem o uso da cópia na forja. O limite de poder, as travas e a proteção por slots continuam valendo.
 
-Fury e Auto tier compartilham uma leitura do jogo a cada 50 ms. Quando o jogo libera a evolução, a forja é acionada na própria página. Se houver uma operação de inventário em andamento, a forja aguarda sua conclusão.
+Fury e Auto tier compartilham uma leitura do jogo a cada 50 ms. O Auto tier funciona em qualquer fase e build, inclusive com a Hunt desligada. Assim que o jogo libera a evolução e há cópia compatível, moedas e pó suficientes, o manager tenta a forja sem esperar uma vitória. Se houver uma operação de inventário em andamento, a forja aguarda sua conclusão.
 
 Cada tentativa pode consumir moedas e pó mesmo em caso de falha. Após uma falha confirmada, o Auto tier tenta de novo enquanto houver cópias compatíveis até chegar ao tier 10. Se faltar saldo, aguarda moedas e pó suficientes e retoma automaticamente. **Liberar novas tentativas** permite reavaliar cópias bloqueadas após uma resposta incerta. Para reservar cópias para o Auto tier, inclua o modelo na lista de proteção da ação de inventário.
 

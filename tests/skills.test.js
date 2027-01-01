@@ -221,6 +221,21 @@ test('compara a party inteira e prioriza 50 mil de bônus coletivo sobre 49 mil 
   assert.deepEqual(f.game.e.elenco, ['Knight', 'Paladin']);
 });
 
+test('Hunt Dano aceita mudança de fase e do banco, mas identifica alterações na party ativa', async () => {
+  const f = fixture();
+  const plan = await f.simulate('hunt-damage');
+  const quote = () => f.run({ action: 'quote', plan });
+  f.game.e.fase.atual++;
+  f.game.e.herois.Monk.level = 2;
+  assert.equal((await quote()).ok, true);
+  f.game.e.herois.Knight.equip = [1];
+  assert.match((await quote()).reason, /equipamento.*Knight/);
+  delete f.game.e.herois.Knight.equip;
+  f.game.e.herois.Paladin.nos.solo = 0;
+  assert.match((await f.run({ action: 'apply', plan })).reason, /habilidades de Paladin/);
+  assert.deepEqual(f.commands, []);
+});
+
 test('refaz a party ativa, sem custo, e recusa uma simulação desatualizada', async () => {
   const f = fixture();
   const plan = await f.simulate('boss-damage');

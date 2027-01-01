@@ -5,7 +5,6 @@ import { clearDestination, furyFrame } from './fury-action.js';
 import { bestHunts, HUNT_INTERVAL_MS, improvementCounter } from './hunt-rates.js';
 import { upgradePower } from './upgrade-power.js';
 import { hasSustain } from './owl.js';
-import { inspectTier, tierAttemptKey, tierResource } from './tier.js';
 import { protectionHelpers } from './inventory-protection.js';
 
 export function itemName(value) {
@@ -165,10 +164,6 @@ function startUpgrade(watcher, game, ri) {
     cycle.listener = (event, remote, current) => {
       if (remote || current !== game || !event) return;
       if (cycle.settings.farmMode && cycle.collecting && !cycle.returning && event.fase === cycle.phase) {
-        if (event.tipo === 'fase_vencida') {
-          cycle.cleared = true;
-          cycle.clearedAt = Date.now();
-        }
         if (event.tipo === 'caiu') cycle.defeated = true;
       }
       if (event.tipo === 'bag_aberta' && cycle.collecting && event.bag &&
@@ -254,19 +249,6 @@ function receivedImprovement(cycle, bags) {
     bag.fase === cycle.phase && bag.melhora === true && !cycle.oldBags.has(bag.id));
 }
 
-function hasAvailableClearSpending(combat, game, frame) {
-  if (!combat) return false;
-  if (!combat.selections?.length) return false;
-  const motor = frame.contentWindow.MotorRubiniIdle;
-  if (!motor?.gastosDoTier) return true; // Wait for the game to expose forge data.
-  const { candidates } = inspectTier(game, motor, combat.selections, combat);
-  return candidates.some(candidate => {
-    const key = tierAttemptKey(candidate);
-    const wait = combat.waitingFunds?.get(key);
-    return !combat.attempts?.has(key) && (!wait || game.e.conta?.[wait.resource] > wait.balance);
-  });
-}
-
 function checkFarmImprovement(watcher, cycle, frame, guarantee) {
   const { game } = cycle;
   const { fase, bags_sem_melhora: count } = game.e;
@@ -283,7 +265,7 @@ function checkFarmImprovement(watcher, cycle, frame, guarantee) {
       const destination = clearDestination(fase, cycle.settings.clearPhase);
       if (destination != null && destination !== cycle.phase) {
         cycle.phase = destination;
-        cycle.collecting = cycle.cleared = cycle.defeated = cycle.sold = false;
+        cycle.collecting = cycle.defeated = cycle.sold = false;
       }
     }
   }
@@ -296,11 +278,12 @@ function checkFarmImprovement(watcher, cycle, frame, guarantee) {
     if (fase.auto) return upgradeCommand(watcher, cycle, { tipo: 'avancar_sozinho', ligado: false },
       'Desligando avanço automático.');
     const motor = frame.contentWindow.MotorRubiniIdle;
-    if (!Array.isArray(cycle.listeners) || !game.N.arvore?.nos || !motor?.timeDe || !motor?.juntaOTime || !motor?.visao)
+    if (!Array.isArray(cycle.listeners) || (!cycle.settings.keepBuild &&
+        (!game.N.arvore?.nos || !motor?.timeDe || !motor?.juntaOTime || !motor?.visao)))
       return report('Aguardando as habilidades e os eventos de combate do jogo.');
-    if (game.v.em_campo.length !== 3 || !Object.keys(sustain).every(hero =>
+    if (!cycle.settings.keepBuild && (game.v.em_campo.length !== 3 || !Object.keys(sustain).every(hero =>
       game.v.em_campo.includes(hero) && Number.isSafeInteger(game.v.herois?.[hero]?.pontos) &&
-      game.v.herois[hero].pontos >= 14))
+      game.v.herois[hero].pontos >= 14)))
       return report('Sustain exige Knight, Druid e Sorcerer com pelo menos 14 pontos cada.');
     const destination = clearDestination(fase, cycle.settings.clearPhase);
     if (destination == null) return report('Aguardando a primeira fase vencida.');
@@ -310,7 +293,7 @@ function checkFarmImprovement(watcher, cycle, frame, guarantee) {
     cycle.oldBags = new Set((bags?.fila || []).map(bag => bag.id));
     cycle.failure = null;
     cycle.returnRetryAt = 0;
-    cycle.cleared = cycle.defeated = cycle.received = false;
+    cycle.defeated = cycle.received = false;
     cycle.skillError = null;
   }
   if (cycle.returning) {
@@ -333,7 +316,7 @@ function checkFarmImprovement(watcher, cycle, frame, guarantee) {
       cycle.returning = true;
       return report(cycle.failure);
     }
-    if (!updateHuntSkills(watcher, cycle, frame, 'sustain') || !hasSustain(game))
+    if (!updateHuntSkills(watcher, cycle, frame, 'sustain') || (!cycle.settings.keepBuild && !hasSustain(game)))
       return report(cycle.skillError || 'Aplicando Sustain para a fase ' + label(cycle.phase) + '.');
     // A farm drop may have consumed the guarantee during the skill changes.
     if (guarantee.faltam !== 1 || guarantee.consumed) {
@@ -342,9 +325,9 @@ function checkFarmImprovement(watcher, cycle, frame, guarantee) {
     }
     cycle.collecting = true;
     if (fase.atual !== cycle.phase)
-      return move(cycle.phase, 'Indo para a fase ' + label(cycle.phase) + ' com Sustain.');
+      return move(cycle.phase, 'Indo para a fase ' + label(cycle.phase) + (cycle.settings.keepBuild ? '.' : ' com Sustain.'));
   }
-  if (cycle.defeated || fase.atual !== cycle.phase || !hasSustain(game) || cycle.sold) {
+  if (cycle.defeated || fase.atual !== cycle.phase || (!cycle.settings.keepBuild && !hasSustain(game)) || cycle.sold) {
     cycle.failure = cycle.sold ? 'Bag vendida pelo jogo. Libere espaço na fila.'
       : 'Combate interrompido em ' + label(cycle.phase) + '. Retomando o farm.';
     cycle.retryAt = Date.now() + 60000;
@@ -354,12 +337,7 @@ function checkFarmImprovement(watcher, cycle, frame, guarantee) {
   if (receivedImprovement(cycle, bags) || cycle.naturalDrop ||
       (count === 0 && guarantee.faltam > 1)) cycle.received = true;
   if (!cycle.received)
-    return report('Sustain em ' + label(cycle.phase) + ' · Aguardando a bag de melhoria.');
-  const combat = window.__rubiniGame;
-  if (!cycle.cleared && hasAvailableClearSpending(combat, game, frame))
-    return report('Bag recebida em ' + label(cycle.phase) + ' · Aguardando clear com Sustain.');
-  if (combat?.spending?.game === game)
-    return report('Clear confirmado · Aguardando compras e forja.');
+    return report((cycle.settings.keepBuild ? 'Build atual em ' : 'Sustain em ') + label(cycle.phase) + ' · Aguardando a bag de melhoria.');
   cycle.returning = true;
   report('Melhoria concluída · Restaurando Hunt Dano.');
 }
@@ -391,9 +369,31 @@ function checkUpgrade(watcher, { game, frame, state, view }) {
   }
   if (!phase || !Number.isSafeInteger(per) || per < 1 || !Number.isSafeInteger(phase.maxima) ||
       !Array.isArray(view?.em_campo) || !Array.isArray(view?.bolsa) || !Array.isArray(state.bolsa) ||
-      (!guarantee || !view?.bags) ||
       view.fase?.atual !== phase.atual)
     return report('Aguardando dados da fase, da bolsa e da garantia de melhoria.');
+  // A missing guarantee indicator must not prevent reaching the configured farm.
+  // Keep the food equipped before moving, as in the normal farm path.
+  if ((!guarantee || !view?.bags) && !watcher.upgrade.farmMode && cycle.phase == null && !cycle.returning) {
+    const pair = resolvePair(game, cycle);
+    if (pair.error) return report(pair.error);
+    cycle.hero = pair.hero;
+    cycle.slot = pair.slot;
+    if (phase.auto) return upgradeCommand(watcher, cycle, { tipo: 'avancar_sozinho', ligado: false },
+      'Desligando avanço automático.');
+    if (pair.equipped !== pair.food.id)
+      return upgradeCommand(watcher, cycle, { tipo: 'equipar', id: pair.food.id, heroi: pair.hero },
+        'Equipando ' + pair.food.nome + '.');
+    const farm = watcher.upgrade.farmPhase === 'gold'
+      ? bestHunts(game, frame.contentWindow.MotorRubiniIdle, frame.contentWindow.RI)?.gold?.phase
+      : phaseNumber(watcher.upgrade.farmPhase || '7-5', per, phase.maxima);
+    if (farm?.error) return report(farm.error);
+    const destination = typeof farm === 'number' ? farm : farm?.number;
+    if (!destination) return report('Aguardando dados de rendimento por gold.');
+    if (phase.atual !== destination)
+      return upgradeCommand(watcher, cycle, { tipo: 'ir_para_fase', fase: destination }, 'Indo ao farm.');
+    return report('No farm · Aguardando dados da garantia de melhoria.');
+  }
+  if (!guarantee || !view?.bags) return report('Aguardando dados da garantia de melhoria.');
   if (watcher.upgrade.farmMode)
     return checkFarmImprovement(watcher, cycle, frame, guarantee);
   const goldFarm = watcher.upgrade.farmPhase === 'gold';
@@ -612,6 +612,16 @@ function watchUpgrade(upgrade, nickname) {
     };
     watcher.timer = setInterval(watcher.check, 50);
   }
+  if (watcher.upgrade.keepBuild !== upgrade.keepBuild) {
+    watcher.upgrade.keepBuild = upgrade.keepBuild;
+    const cycle = watcher.upgradeCycle;
+    if (cycle) {
+      cycle.skillRevision = (cycle.skillRevision ?? 0) + 1;
+      cycle.skillBuild = cycle.skillError = null;
+      cycle.skillReady = false;
+      cycle.skillCheckAt = cycle.skillRetryAt = cycle.montageRetryAt = 0;
+    }
+  }
   // Saving the same settings explicitly authorizes resolving the locked copies again.
   // Keep an in-flight collection intact until its commands have settled.
   if (!upgrade.farmMode && watcher.upgrade.saveRevision !== upgrade.saveRevision) {
@@ -639,8 +649,8 @@ function watchUpgrade(upgrade, nickname) {
 
 export const upgradeWatcherExpression = (upgrade, nickname) => {
   const helpers = [...protectionHelpers, legacyMontageFor, switchLegacyMontage, huntSkillKey, updateHuntSkills, improvementCounter, bestHunts, upgradePower, furyFrame, itemName, phaseNumber, lockedItems, resolvePair, stopUpgrade, startUpgrade,
-    upgradeAuxCandidates, upgradeAuxFits, upgradeCommand, hasSustain, inspectTier, tierAttemptKey, tierResource,
-    receivedImprovement, hasAvailableClearSpending, clearDestination,
+    upgradeAuxCandidates, upgradeAuxFits, upgradeCommand, hasSustain,
+    receivedImprovement, clearDestination,
     checkFarmImprovement, checkUpgrade];
   return '(() => { ' + skillHelpers + '\nconst HUNT_INTERVAL_MS = ' + HUNT_INTERVAL_MS + '; ' + helpers.map(fn => fn.toString()).join('\n') +
     '; return (' + watchUpgrade.toString() + ')(' + JSON.stringify(upgrade) + ',' + JSON.stringify(nickname) + '); })()';

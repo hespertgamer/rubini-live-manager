@@ -33,12 +33,14 @@ function combatExpression(settings) {
 }
 
 export class FuryMonitor {
-  constructor(store, history = null) {
+  constructor(store, history = null, tierHistory = null) {
     this.store = store;
     this.history = history;
+    this.tierHistory = tierHistory;
     this.historyBusy = new Set();
     this.historyPending = new Set();
     this.states = new Map();
+    this.upgradeLogStatuses = new Map();
     this.busy = new Set();
     this.bagBusy = new Set();
     this.savingHunt = new Set();
@@ -78,6 +80,7 @@ export class FuryMonitor {
       await this.hunt.tick(id, null, this.store.get(id), this.state(id));
       await this.store.remove(id);
       this.states.delete(id);
+      this.upgradeLogStatuses.delete(id);
       this.tierMigrated.delete(id);
       this.eventPages.delete(id);
       this.bagCycles.delete(id);
@@ -145,6 +148,13 @@ export class FuryMonitor {
     if (!this.history) return;
     try { await this.history.action(id, action, status, details); }
     catch (error) { this.state(id).historyError = 'Falha ao salvar histórico: ' + error.message; }
+  }
+  async logUpgradeStatus(id, status) {
+    if (typeof status !== 'string' || !status) return;
+    if (this.upgradeLogStatuses.get(id) === status) return;
+    this.upgradeLogStatuses.set(id, status);
+    const failed = /falha|erro|recusad|divergente|interrompid|reative|confira|trave o item|precisam|devem ser/i.test(status);
+    await this.logAction(id, 'hunt_upgrade', failed ? 'bloqueada' : 'estado', { reason: status });
   }
   async skills(id, request) {
     const account = this.store.get(id);
@@ -456,12 +466,14 @@ export class FuryMonitor {
       if (!batch?.entries?.length) return;
       await this.history.add(id, batch.entries);
       for (const entry of batch.entries) {
-        if (entry.action === 'legendary_drop' &&
-            (state.legendarySession !== batch.session || entry.seq > (state.legendarySequence ?? 0))) {
-          state.legendarySession = batch.session;
-          state.legendarySequence = entry.seq;
-          state.legendaryAlerts = (state.legendaryAlerts || 0) + 1;
-        }
+        const alert = entry.action === 'legendary_drop' ? 'legendary' :
+          entry.action === 'lucky_stone_drop' ? 'luckyStone' : null;
+        if (!alert) continue;
+        const session = alert + 'Session', sequence = alert + 'Sequence', count = alert + 'Alerts';
+        if (state[session] === batch.session && entry.seq <= (state[sequence] ?? 0)) continue;
+        state[session] = batch.session;
+        state[sequence] = entry.seq;
+        state[count] = (state[count] || 0) + 1;
       }
       await read(clearHistoryExpression('ack', nickname, {
         session: batch.session, seq: batch.entries.at(-1).seq
@@ -601,9 +613,10 @@ export class FuryMonitor {
       .filter(([key]) => account[key + 'Enabled'] === true);
     const farming = ['exp', 'gold'].includes(mode);
     const clearPhase = account.clearPhase ?? 'latest';
-    const upgrade = this.removing.has(id) ? null : mode === 'upgrade' ? account.upgrade :
-      farming ? { farmMode: mode, clearPhase, prepareFarm: true, improvement: farm } : null;
-    const settings = { selections, blessings, clearPhase, reset, attempts: account.tierAttempts || [],
+    const keepBuild = account.huntKeepBuild === true;
+    const upgrade = this.removing.has(id) ? null : mode === 'upgrade' && account.upgrade ? { ...account.upgrade, keepBuild } :
+      farming ? { farmMode: mode, clearPhase, prepareFarm: true, improvement: farm, keepBuild } : null;
+    const settings = { selections, blessings, reset, attempts: account.tierAttempts || [],
       enabled: account.furyEnabled && !this.removing.has(id),
       raidEnabled: account.raidEnabled && !this.removing.has(id),
       mode: account.furyMode || 'all', nickname: state.identity?.nickname?.toLowerCase() };
@@ -621,11 +634,13 @@ export class FuryMonitor {
         } else {
           if (state.farmImprovement?.active) delete state.hunt;
           delete state.farmImprovement;
-          if (upgrade) state.hunt = { mode: 'upgrade', status };
+          if (upgrade) {
+            state.hunt = { mode: 'upgrade', status };
+            await this.logUpgradeStatus(id, status);
+          } else this.upgradeLogStatuses.delete(id);
         }
       }
-      // Read the current rules after the asynchronous hunt and migration checks.
-      settings.inventoryRules = account.inventoryRules;
+      // Read the current power limit after the asynchronous hunt and migration checks.
       settings.bagPowerLimit = account.bagPowerLimit;
       const result = await evaluatePage(page, combatExpression(settings));
       for (const purchase of result.purchases || [])
@@ -640,6 +655,7 @@ export class FuryMonitor {
       }
       for (const action of result.tierResults) {
         const { candidate, outcome, reason, uncertain, spent, balance } = action;
+        await this.tierHistory?.add(id, action);
         const key = tierAttemptKey(candidate);
         if (outcome === 'tier_falhou' || action.resource)
           await this.store.releaseTierAttempt(id, key);

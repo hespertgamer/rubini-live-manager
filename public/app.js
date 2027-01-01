@@ -140,6 +140,70 @@ function furySetting(account) {
   return box;
 }
 const tierHeroes = new Map(), tierOpen = new Set();
+const tierHistoryDialog = document.querySelector('#tier-history-dialog');
+let tierHistoryAccount = null, tierHistoryRequest = 0, tierHistorySignature = '';
+async function refreshTierHistory() {
+  if (!tierHistoryDialog.open || !tierHistoryAccount) return;
+  const account = tierHistoryAccount, request = ++tierHistoryRequest;
+  const container = document.querySelector('#tier-history-entries');
+  try {
+    const rows = await api('accounts/' + account.id + '/tier-history', {});
+    if (request !== tierHistoryRequest || !tierHistoryDialog.open) return;
+    const signature = JSON.stringify(rows);
+    if (signature === tierHistorySignature) return;
+    tierHistorySignature = signature;
+    document.querySelector('#tier-history-summary').textContent = rows.length + ' tentativa(s) registrada(s)';
+    container.replaceChildren();
+    if (!rows.length) { container.append(el('p', 'Nenhuma tentativa de tier salva ainda.')); return; }
+    const table = el('table', null, 'tier-history-table'), head = el('thead'), header = el('tr');
+    for (const label of ['Data', 'Item', 'Personagem', 'Tier', 'Poder antes', 'Poder depois', 'Custo', 'Gasto', 'Chance', 'Resultado'])
+      header.append(el('th', label));
+    head.append(header); table.append(head);
+    const body = el('tbody'), status = { tier_subiu: 'Sucesso', tier_falhou: 'Falhou', incerto: 'Incerto',
+      recusado: 'Recusado', enviado: 'Enviado' };
+    const number = value => Number.isFinite(value) ? huntNumber.format(value) : '—';
+    const cost = values => {
+      const parts = [];
+      if (Number.isFinite(values?.moedas)) parts.push(number(values.moedas) + ' moedas');
+      if (Number.isFinite(values?.po)) parts.push(number(values.po) + ' pó');
+      return parts.join(' · ') || '—';
+    };
+    for (const row of rows) {
+      const tr = el('tr');
+      const cells = [new Date(row.at).toLocaleString('pt-BR'), row.itemName || 'Item #' + row.itemId,
+        row.hero + ' · espaço ' + (row.slot + 1),
+        number(row.tierBefore) + ' → ' + number(row.tierAfter), number(row.powerBefore), number(row.powerAfter),
+        cost(row.cost), cost(row.spent), Number.isFinite(row.chance) ? number(row.chance * 100) + '%' : '—',
+        (status[row.status] || row.status) + (row.reason ? ' · ' + row.reason : '')];
+      for (const value of cells) tr.append(el('td', value));
+      body.append(tr);
+    }
+    table.append(body); container.append(table);
+  } catch (error) {
+    if (request === tierHistoryRequest && tierHistoryDialog.open)
+      container.replaceChildren(el('p', error.message, 'warning'));
+  }
+}
+function openTierHistory(account) {
+  tierHistoryAccount = account; tierHistorySignature = '';
+  document.querySelector('#tier-history-title').textContent = 'Histórico de tier · ' + account.displayName;
+  document.querySelector('#tier-history-summary').textContent = '';
+  document.querySelector('#tier-history-entries').replaceChildren(el('p', 'Carregando…'));
+  tierHistoryDialog.showModal(); void refreshTierHistory();
+}
+document.querySelector('#tier-history-close').onclick = () => tierHistoryDialog.close();
+tierHistoryDialog.onclose = () => { tierHistoryAccount = null; tierHistoryRequest++; };
+function autoTierSetting(account) {
+  const box = setting(account, 'Auto tier', 'tierEnabled', a => a.tierEnabled
+    ? (a.tier?.status || 'Aguardando peças selecionadas.') + ' · Tentativas: ' + (a.tier?.attempts || 0)
+    : 'Selecione os espaços em Personagens.');
+  const controls = el('div', null, 'setting-controls');
+  controls.append(button('Configurar espaços', () => {
+    activeTab = 'heroes'; previous = ''; renderWorkspace();
+  }), button('Histórico de tier', () => openTierHistory(account)));
+  box.append(controls);
+  return box;
+}
 const slotNames = { arma: 'Arma', amuleto: 'Amuleto', anel: 'Anel', capacete: 'Elmo',
   armadura: 'Armadura', calca: 'Calça', bota: 'Bota', escudo: 'Escudo' };
 function tierSetting(account) {
@@ -277,7 +341,7 @@ function openInventoryRules(account, mode) {
       const enabled = rule.deny.length;
       if (enabled) draft[active] = rule;
       else delete draft[active];
-      help.textContent = 'A limpeza e a forja preservam itens travados, protegidos ou acima do limite de poder. De épico para cima, guardam todos os itens com 3 slots e a cópia mais forte de cada modelo com 2 slots. O Auto tier respeita as listas de venda e desmanche.';
+      help.textContent = 'As listas de venda e desmanche reservam cópias para o Auto tier. A limpeza e a forja preservam itens travados ou acima do limite de poder. De épico para cima, guardam todos os itens com 3 slots e a cópia mais forte de cada modelo com 2 slots.';
       for (const [index, key] of Object.keys(modes).entries()) {
         const count = draft[key]?.deny.length || 0;
         const tab = actions.children[index];
@@ -634,6 +698,27 @@ function huntSuggestions(mode) {
 }
 
 const pendingFarmSettings = new Map();
+function keepHuntBuildSetting(account) {
+  const label = el('label', null, 'hunt-keep-build');
+  const check = el('input');
+  check.type = 'checkbox';
+  check.checked = (currentAccount?.id === account.id ? currentAccount : account).huntKeepBuild === true;
+  let pending = false;
+  liveBindings.push(a => {
+    if (a.id === account.id && !pending) check.checked = a.huntKeepBuild === true;
+  });
+  check.onchange = async () => {
+    const enabled = check.checked;
+    pending = true;
+    check.disabled = true;
+    try { await api('accounts/' + account.id + '/update', { huntKeepBuild: enabled }); }
+    catch (error) { check.checked = !enabled; showError(error); }
+    finally { pending = false; check.disabled = false; }
+    await refresh().catch(showError);
+  };
+  label.append(check, el('span', 'Não alterar a build enquanto a Hunt estiver ativa'));
+  return label;
+}
 const selectedHuntTabs = new Map();
 function farmImprovementSetting(account) {
   const card = el('div', null, 'setting farm-improvement');
@@ -710,7 +795,7 @@ function huntPanel(account) {
     for (const [key, choice] of buttons) choice.setAttribute('aria-pressed', String(key === selected));
     details.replaceChildren();
     if (selected === 'upgrade') {
-      details.append(upgradeSetting(account));
+      details.append(keepHuntBuildSetting(account), upgradeSetting(account));
       return;
     }
     if (selected === 'chests') {
@@ -723,7 +808,7 @@ function huntPanel(account) {
         ' e reavalia a cada minuto ou quando o Berserk ou o ciclo da Fúria mudar.'));
       details.append(huntSuggestions(selected));
       if (selected === 'exp' || selected === 'gold') {
-        details.append(farmImprovementSetting(account));
+        details.append(keepHuntBuildSetting(account), farmImprovementSetting(account));
       }
     }
     if (mode !== selected) {
@@ -920,6 +1005,7 @@ const actionLabels = {
   raid: 'Entrada na raid', fury: 'Fury', tier: 'Auto tier', event: 'Coleta de evento', stream_chest: 'Stream Chest', live_word: 'Palavra da live', recovery: 'Reconexão',
   bestiary_lock: 'Bloqueio do avanço automático', bestiary_phase: 'Troca de fase do bestiário',
   hunt_exp: 'Hunt por EXP', hunt_gold: 'Hunt por Gold', hunt_bag: 'Hunt por Bag',
+  hunt_upgrade: 'Hunt por Melhoria',
   hunt_chests: 'Hunt de baús X-10',
   farm_return: 'Volta ao farm',
   spending_check: 'Confirmação de compra',
@@ -928,6 +1014,7 @@ const actionLabels = {
   mill: 'Bênção do Moinho',
   bags_improvement: 'Contador de melhoria', bags_drop: 'Queda de bag',
   legendary_drop: 'DROP LEGENDARY OU SUPERIOR',
+  lucky_stone_drop: 'DROP LUCKY STONE',
   bags_reveal: 'Itens da bag garantida',
   bags_open: 'Abertura de bags', bags_skip: 'Pular animação', bags_equip: 'Equipar recomendados', bags_keep: 'Guardar itens',
   bags_sell: 'Venda', bags_dismantle: 'Desmanche', settings: 'Configuração alterada',
@@ -957,7 +1044,7 @@ function actionDetails(row) {
     if (v.farmImprovement != null) parts.push('Farm de melhoria · ' + (v.farmImprovement ? 'Ativado' : 'Desativado'));
     if (v.clearPhase != null) parts.push('Fase · ' + (v.clearPhase === 'won' ? 'Mais alta vencida' : 'Mais alta liberada'));
   }
-  if (row.action === 'legendary_drop') {
+  if (row.action === 'legendary_drop' || row.action === 'lucky_stone_drop') {
     if (d.phase != null) parts.push(phaseLabel(d.phase, d.perEpisode));
     if (d.monster != null) parts.push('Monstro · ' + d.monster);
     if (d.source != null) parts.push('Origem · ' + d.source);
@@ -1040,7 +1127,7 @@ async function refreshTerminal() {
     const offset = anchor?.offsetTop;
     const lines = rows.map(row => {
       const line = el('div', terminalLine(row),
-        'terminal-line ' + (row.action === 'legendary_drop' ? 'terminal-legendary' :
+        'terminal-line ' + (['legendary_drop', 'lucky_stone_drop'].includes(row.action) ? 'terminal-legendary' :
           row.type === 'clear' ? 'terminal-clear' : 'terminal-action'));
       line.dataset.entry = row.accountId + ':' + row.id;
       return line;
@@ -1100,7 +1187,9 @@ async function refreshHistory() {
       const time = new Date(row.at).toLocaleString('pt-BR');
       const title = row.type === 'clear'
         ? 'Clear · ' + phaseLabel(row.phase, row.perEpisode, row)
-        : 'Manager · ' + (actionLabels[row.action] || row.action) + ' · ' + row.status;
+        : row.action === 'tier'
+          ? 'Auto tier · ' + ({ tier_subiu: 'Sucesso', tier_falhou: 'Falhou', incerto: 'Incerto', recusado: 'Recusado', enviado: 'Enviado' }[row.status] || row.status)
+          : 'Manager · ' + (actionLabels[row.action] || row.action) + ' · ' + row.status;
       entry.append(el('strong', title), el('p', time + (row.type === 'clear'
         ? ' · ' + phaseDuration(row.durationSeconds) + (row.first ? ' · Primeira vitória' : '') : '')));
       const parts = actionDetails(row);
@@ -1493,18 +1582,12 @@ function renderWorkspace() {
       bagSetting(account), eventSetting(account), streamChestSetting(account),
       setting(account, 'Responder à palavra da live', 'liveWordEnabled', a => a.liveWordEnabled
         ? a.liveWord || 'Aguardando transmissão e jogo.' : 'Lê a palavra na Twitch e envia uma vez por rodada.'),
-      setting(account, 'Auto tier', 'tierEnabled', a => a.tierEnabled
-        ? (a.tier?.status || 'Aguardando peças selecionadas.') + ' · Tentativas: ' + (a.tier?.attempts || 0)
-        : 'Selecione os espaços em Personagens.'),
+      autoTierSetting(account),
       setting(account, 'Reconexão automática', 'recoveryEnabled',
         a => a.recovery || 'Tenta novamente a cada 5 minutos em manutenção.'));
     const recovery = settings.lastElementChild.querySelector('input');
     recovery.checked = account.recoveryEnabled !== false;
     content.append(settings);
-    const tierAction = button('Configurar espaços do auto tier', () => {
-      activeTab = 'heroes'; previous = ''; renderWorkspace();
-    }, 'secondary');
-    content.append(tierAction);
   } else if (activeTab === 'hunt') {
     content.append(huntPanel(account), bestiaryDecisionPanel(account));
   } else if (activeTab === 'heroes') {
@@ -1545,25 +1628,30 @@ function renderWorkspace() {
   if (account.historyError) content.append(el('p', account.historyError, 'warning'));
   panel.append(content); list.append(panel);
 }
-const legendaryCounts = new Map();
-let legendaryPlayback = Promise.resolve();
-function playLegendaryAlerts(accounts) {
+const dropSounds = [
+  { counter: 'legendaryAlerts', file: 'assets/legendary.mp3', counts: new Map() },
+  { counter: 'luckyStoneAlerts', file: 'assets/lucky-stone.mp3', counts: new Map() }
+];
+let dropPlayback = Promise.resolve();
+function playDropAlerts(accounts) {
   for (const account of accounts) {
-    const count = account.legendaryAlerts || 0;
-    const previous = legendaryCounts.get(account.id) ?? 0;
-    legendaryCounts.set(account.id, count);
-    for (let i = previous; i < count; i++) {
-      legendaryPlayback = legendaryPlayback.then(() => new Promise(resolve => {
-        const sound = new Audio('assets/legendary.mp3');
-        sound.onended = sound.onerror = resolve;
-        sound.play().catch(resolve);
-      }));
+    for (const { counter, file, counts } of dropSounds) {
+      const count = account[counter] || 0;
+      const previous = counts.get(account.id) ?? 0;
+      counts.set(account.id, count);
+      for (let i = previous; i < count; i++) {
+        dropPlayback = dropPlayback.then(() => new Promise(resolve => {
+          const sound = new Audio(file);
+          sound.onended = sound.onerror = resolve;
+          sound.play().catch(resolve);
+        }));
+      }
     }
   }
 }
 async function refresh() {
   const [accounts, discovery] = await Promise.all([api('accounts'), api('discovery')]);
-  playLegendaryAlerts(accounts);
+  playDropAlerts(accounts);
   latestAccounts = accounts;
   const discoveryStatus = document.querySelector('#discovery-status');
   discoveryStatus.hidden = !discovery.status?.startsWith('Falha na busca:');
@@ -1594,6 +1682,7 @@ setInterval(() => {
 }, 1000);
 let historyRefreshTimer;
 window.rubiniManager.onHistoryChanged?.(() => {
+  if (tierHistoryDialog.open) void refreshTierHistory();
   void refreshTerminal();
   if (historyDialog.open) void refreshHistory();
   clearTimeout(historyRefreshTimer);

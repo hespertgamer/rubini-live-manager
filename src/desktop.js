@@ -7,6 +7,7 @@ import { legacyPreset } from './legacy-presets.js';
 import { AccountStore, accountView, inventoryMode, huntMode } from './accounts.js';
 import { FuryMonitor } from './monitor.js';
 import { HistoryStore } from './history.js';
+import { TierHistoryStore } from './tier-history.js';
 import { registerUpdater } from './updater.js';
 import { LiveWord } from './live-word.js';
 
@@ -44,7 +45,10 @@ if (!app.requestSingleInstanceLock()) {
     const history = new HistoryStore(path.join(directory, 'history'), () => {
       if (window && !window.isDestroyed()) window.webContents.send('history:changed');
     });
-    monitor = new FuryMonitor(store, history);
+    const tierHistory = new TierHistoryStore(path.join(directory, 'tier-history'), () => {
+      if (window && !window.isDestroyed()) window.webContents.send('history:changed');
+    });
+    monitor = new FuryMonitor(store, history, tierHistory);
     liveWord = new LiveWord(monitor, BrowserWindow);
     ipcMain.handle('manager:request', async (event, route, body) => {
       if (!window || event.sender !== window.webContents || event.senderFrame !== window.webContents.mainFrame)
@@ -55,9 +59,10 @@ if (!app.requestSingleInstanceLock()) {
       if (route === 'history/live' && body === undefined) return history.live(store.accounts);
       if (route === 'discovery/scan' && body && typeof body === 'object') return monitor.discover();
       if (route === 'accounts' && body && typeof body === 'object') return store.create(body.displayName);
-      const match = typeof route === 'string' && /^accounts\/([a-f0-9-]+)\/(open|login|update|remove|history|loot|legacy|skills|forge)$/.exec(route);
+      const match = typeof route === 'string' && /^accounts\/([a-f0-9-]+)\/(open|login|update|remove|history|tier-history|loot|legacy|skills|forge)$/.exec(route);
       if (!match || !body || typeof body !== 'object') throw new Error('Operação inválida.');
       const [, id, action] = match;
+      if (action === 'tier-history') { store.get(id); return tierHistory.list(id); }
       if (action === 'loot') return monitor.searchLoot(id, body);
       if (action === 'forge') return monitor.compareForge(id, body);
       if (action === 'skills') return monitor.skills(id, body);

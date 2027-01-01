@@ -45,11 +45,10 @@ export function tierResource(reason) {
 export function inspectTier(game, motor, selections, protection = globalThis.window?.__rubiniGame) {
   const candidates = [], diagnostics = [];
   const upgrade = globalThis.window?.__rubiniUpgrade;
-  const rules = protection?.inventoryRules;
-  const deny = [...(rules?.sell?.deny || []), ...(rules?.dismantle?.deny || [])];
   const bag = new Map((game.v.bolsa || []).map(item => [item?.id, item]));
   const rawBag = game.e.bolsa && new Map(game.e.bolsa.map(item => [item?.id, item]));
-  const protectedItem = inventoryProtection(game, deny, protection?.bagPowerLimit, game.v.bolsa || [], rawBag);
+  // Sale and dismantling lists reserve copies for the forge.
+  const protectedItem = inventoryProtection(game, [], protection?.bagPowerLimit, game.v.bolsa || [], rawBag);
   for (const selection of selections) {
     const { hero, slot } = selection;
     if (!Number.isSafeInteger(slot) || slot < 0 || slot >= (game.N?.equipamento?.espacos?.length || 0)) continue;
@@ -90,7 +89,8 @@ export function inspectTier(game, motor, selections, protection = globalThis.win
         continue;
       }
       diagnostic.reason = 'Cópia disponível';
-      candidates.push({ hero, slot, id: item.id, tier: item.tier, gasta: donor.id, cost, chance: item.chance_do_tier });
+      candidates.push({ hero, slot, id: item.id, name: item.nome, power: item.forca,
+        tier: item.tier, gasta: donor.id, cost, chance: item.chance_do_tier });
     }
   }
   return { candidates, diagnostics };

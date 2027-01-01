@@ -10,6 +10,9 @@ export function huntSkillKey(game, state, build) {
 }
 
 export function updateHuntSkills(watcher, cycle, frame, build, destination) {
+  // Preserve both skill trees and the active Legacy montage for the whole hunt.
+  if (cycle.settings.keepBuild) return true;
+  const revision = cycle.skillRevision ?? 0;
   // XP and Gold use only Hunt Dano and Sustain during the improvement cycle.
   if (['exp', 'gold'].includes(cycle.settings.farmMode) && !['hunt-damage', 'sustain'].includes(build)) return false;
   const { game } = cycle;
@@ -17,7 +20,8 @@ export function updateHuntSkills(watcher, cycle, frame, build, destination) {
   const correctMontage = game.v.legacy?.montagens?.some(item => item.n === montage && item.em_uso);
   if (!correctMontage) {
     if (cycle.montageBusy || cycle.montageRetryAt > Date.now()) return false;
-    const valid = () => window.__rubiniUpgrade === watcher && watcher.upgradeCycle === cycle &&
+    const valid = () => !cycle.settings.keepBuild && (cycle.skillRevision ?? 0) === revision &&
+      window.__rubiniUpgrade === watcher && watcher.upgradeCycle === cycle &&
       frame.contentWindow.RI.jogo === game && !game.parado && Date.now() < watcher.expires &&
       window.SITE?.estadoDaSessao?.()?.nick?.trim().toLowerCase() === watcher.nickname;
     if (!game.v.legacy?.montagens) {
@@ -29,6 +33,7 @@ export function updateHuntSkills(watcher, cycle, frame, build, destination) {
     switchLegacyMontage(game, montage, watcher.upgrade.unlocked, valid).then(result => {
       if (!result.ok) throw new Error(result.reason);
     }).catch(error => {
+      if ((cycle.skillRevision ?? 0) !== revision) return;
       cycle.skillError = error.message;
       cycle.montageRetryAt = Date.now() + 10000;
     }).finally(() => { cycle.montageBusy = false; watcher.skillPending = false; });
@@ -44,7 +49,8 @@ export function updateHuntSkills(watcher, cycle, frame, build, destination) {
   cycle.skillBuild = build;
   cycle.skillReady = false;
   cycle.skillError = null;
-  const current = () => window.__rubiniUpgrade === watcher && watcher.upgradeCycle === cycle &&
+  const current = () => !cycle.settings.keepBuild && (cycle.skillRevision ?? 0) === revision &&
+    window.__rubiniUpgrade === watcher && watcher.upgradeCycle === cycle &&
     frame.contentWindow.RI.jogo === game && !game.parado && Date.now() < watcher.expires &&
     window.SITE?.estadoDaSessao?.()?.nick?.trim().toLowerCase() === watcher.nickname;
   const active = () => current() && cycle.skillBuild === build && (cycle.settings.farmMode
@@ -113,6 +119,7 @@ export function updateHuntSkills(watcher, cycle, frame, build, destination) {
   };
   cycle.skillBusy = true;
   run().catch(error => {
+    if ((cycle.skillRevision ?? 0) !== revision) return;
     cycle.skillError = error.message;
     cycle.skillRetryAt = Date.now() + 10000;
   }).finally(() => { cycle.skillBusy = false; });

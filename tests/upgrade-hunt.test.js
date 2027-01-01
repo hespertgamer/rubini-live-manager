@@ -812,6 +812,65 @@ function farmFixture(mode) {
   return f;
 }
 
+test('mantém a build no farm e na melhoria de XP e Gold', async () => {
+  for (const mode of ['exp', 'gold']) {
+    const f = farmFixture(mode);
+    Object.assign(f.settings.upgrade, { keepBuild: true, prepareFarm: true, improvement: true, clearPhase: 'won' });
+    f.game.e.bags_sem_melhora = 18;
+    for (const hero of f.game.v.em_campo) f.game.v.herois[hero].pontos = 0;
+    const trees = JSON.stringify(f.game.e.herois);
+    const montage = JSON.stringify(f.game.v.legacy);
+    f.sync();
+    for (let i = 0; i < 10; i++) { f.tick(); await new Promise(setImmediate); }
+    assert.equal(f.phase.atual, 137);
+    assert.equal(JSON.stringify(f.game.e.herois), trees);
+    assert.equal(JSON.stringify(f.game.v.legacy), montage);
+    assert.equal(f.commands.some(c => ['refazer_arvore', 'gastar_ponto', 'usar_montagem'].includes(c.tipo)), false);
+    f.drop({ id: 98, fase: 137, melhora: true });
+    f.game.e.bags_sem_melhora = 0;
+    for (let i = 0; i < 10; i++) { f.tick(); await new Promise(setImmediate); }
+    assert.equal(f.phase.atual, 77);
+    assert.equal(JSON.stringify(f.game.e.herois), trees);
+    assert.equal(JSON.stringify(f.game.v.legacy), montage);
+    assert.equal(f.commands.some(c => ['refazer_arvore', 'gastar_ponto', 'usar_montagem'].includes(c.tipo)), false);
+  }
+});
+
+test('Por Melhoria com build fixa chega ao farm antes de receber o contador', () => {
+  const f = fixture();
+  f.settings.upgrade.keepBuild = true;
+  const bags = f.game.v.bags;
+  delete f.game.v.bags;
+  f.sync();
+  for (let i = 0; i < 6; i++) f.tick();
+  assert.equal(f.phase.atual, 65);
+  assert.equal(f.game.e.herois.Sorcerer.equip[0], f.food);
+  assert.match(f.sync().upgradeStatus, /Aguardando dados da garantia/);
+  f.game.v.bags = bags;
+  f.guarantee.faltam = 1;
+  for (let i = 0; i < 6; i++) f.tick();
+  assert.equal(f.phase.atual, 78);
+  assert.equal(f.game.e.herois.Sorcerer.equip[0], f.target);
+  assert.equal(f.commands.some(c => ['refazer_arvore', 'gastar_ponto', 'usar_montagem'].includes(c.tipo)), false);
+});
+
+test('Por Melhoria preserva habilidades ao trocar de fase e equipamento', () => {
+  const f = fixture();
+  f.settings.upgrade.keepBuild = true;
+  f.sync(); f.tick(); f.tick();
+  f.guarantee.faltam = 1;
+  f.tick(); f.tick(); f.tick();
+  assert.equal(f.phase.atual, 78);
+  assert.equal(f.game.e.herois.Sorcerer.equip[0], f.target);
+  f.drop({ id: 91, fase: 78, melhora: true });
+  f.game.e.bags_sem_melhora = 0;
+  f.guarantee.faltam = 2;
+  for (let i = 0; i < 6; i++) f.tick();
+  assert.equal(f.phase.atual, 65);
+  assert.equal(f.game.e.herois.Sorcerer.equip[0], f.food);
+  assert.equal(f.commands.some(c => ['refazer_arvore', 'gastar_ponto', 'usar_montagem'].includes(c.tipo)), false);
+});
+
 test('compra uma hora por bênção expirada sem vitória, Sustain ou troca de fase', async () => {
   const f = fixture();
   const { e, v } = f.game;
@@ -987,7 +1046,7 @@ test('espera a forja antes de restaurar Hunt Dano', async () => {
   e.bencaos = { xp: 10800, sorte: 10800, po: 10800 };
   v.bencaos = { aberta: true, dura_s: 3600, teto_s: 14400,
     lista: ['xp', 'sorte', 'po'].map(id => ({ id, pode: true, resta_s: 10800, preco: 200 })) };
-  Object.assign(f.target, { pode_subir_tier: true, proximo_tier: { tier: 1 }, custo_do_tier: { moedas: 100, po: 5 } });
+  Object.assign(f.target, { pode_subir_tier: false, proximo_tier: { tier: 1 }, custo_do_tier: { moedas: 100, po: 5 } });
   f.context.document.querySelectorAll()[0].contentWindow.MotorRubiniIdle.gastosDoTier = () => [{ id: 13, marcado: false }];
   const combat = () => vm.runInNewContext(gameWatcherExpression({
     nickname: 'conta', blessings: [['owl', 'xp'], ['clover', 'sorte'], ['mill', 'po']],
@@ -1017,7 +1076,7 @@ test('espera a forja antes de restaurar Hunt Dano', async () => {
   await f.settle();
   f.tick();
   assert.equal(f.commands.at(-1).tipo, 'ir_para_fase');
-  f.event({ tipo: 'fase_vencida', fase: 138 });
+  f.target.pode_subir_tier = true;
   const purchases = [];
   for (let n = 0; n < 12; n++) {
     f.tick();

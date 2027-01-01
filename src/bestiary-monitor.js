@@ -25,12 +25,18 @@ export class BestiaryMonitor {
       }
       if (!work) { work = {}; this.work.set(id, work); }
       if (work.halted) { state.bestiary = { status: work.error, halted: true }; return; }
+      if (work.retryAt > Date.now()) {
+        state.bestiary = { status: work.error }; return;
+      }
       if (work.page && work.page !== page)
         await this.evaluate(work.page, bestiaryExpression('stop')).catch(() => {});
       work.page = page;
       const snapshot = await this.evaluate(page, bestiaryExpression('read'), { awaitPromise: true });
       if (!snapshot?.ok) { state.bestiary = { status: snapshot?.reason || 'Aguardando combate.' }; return; }
-      if (snapshot.overflow) throw new Error('Eventos de combate excederam o limite. Desative e reative a feature.');
+      if (snapshot.overflow) {
+        work.halted = true;
+        throw new Error('Eventos de combate excederam o limite. Desative e reative a hunt.');
+      }
       const per = snapshot.perEpisode;
       if (!Number.isSafeInteger(per) || per < 2 || !Number.isSafeInteger(snapshot.current)) {
         state.bestiary = { status: 'Aguardando dados das fases.' }; return;
@@ -113,9 +119,19 @@ export class BestiaryMonitor {
         await this.store.save();
         work.dirty = false;
       }
+      work.failures = 0;
+      work.retryAt = 0;
     } catch (error) {
-      if (work) { work.halted = true; work.error = 'Bestiário pausado · ' + error.message; }
-      state.bestiary = { status: work?.error || error.message, halted: true };
+      if (work) {
+        if (work.progress) work.progress.active = null;
+        work.error = work.halted ? 'Bestiário pausado · ' + error.message
+          : 'Bestiário aguardando nova tentativa · ' + error.message;
+        if (!work.halted) {
+          work.failures = (work.failures || 0) + 1;
+          work.retryAt = Date.now() + Math.min(30000, 3000 * 2 ** Math.min(work.failures - 1, 4));
+        }
+      }
+      state.bestiary = { status: work?.error || error.message, halted: !!work?.halted };
     } finally { this.busy.delete(id); }
   }
 }

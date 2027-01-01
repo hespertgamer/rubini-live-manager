@@ -142,6 +142,39 @@ test('monitor espera bloqueio do avanço antes de selecionar uma fase', async ()
   assert.match(state.bestiary.status, /bloqueado/);
 });
 
+test('retoma a troca de 12-1 para 12-3 após uma falha transitória sem reativar a hunt', async () => {
+  const account = { huntMode: 'bestiary', bestiaryProgress: createBestiaryProgress(12) };
+  account.bestiaryProgress.targetPhase = 111;
+  const store = { get: () => account, save: async () => {} };
+  let completed = false, fail = true;
+  const moves = [];
+  const monitor = new BestiaryMonitor(store, async (_page, expression) => {
+    if (expression.endsWith('("read",{})')) return snapshot({
+      ok: true, session: 'a', current: 111, maximum: 120,
+      phaseSpecies: { 111: ['a', 'b'], 113: ['c'] },
+      bestiary: [{ regiao: 12, aberta: true, monstros: [
+        { id: 'a', proxima_marca: completed ? null : 10, falta: completed ? 0 : 2 },
+        { id: 'b', proxima_marca: completed ? null : 10, falta: completed ? 0 : 2 },
+        { id: 'c', proxima_marca: 10, falta: 2 }
+      ] }]
+    });
+    if (expression.includes('"phase":113')) {
+      moves.push(113);
+      if (fail) { fail = false; throw new Error('Conexão temporariamente indisponível'); }
+    }
+    return { ok: true };
+  });
+  const state = {};
+  await monitor.tick('a', 'page', account, state);
+  completed = true;
+  await monitor.tick('a', 'page', account, state);
+  assert.equal(state.bestiary.halted, false);
+  monitor.work.get('a').retryAt = 0;
+  await monitor.tick('a', 'page', account, state);
+  assert.deepEqual(moves, [113, 113]);
+  assert.match(state.bestiary.status, /Fase 3/);
+});
+
 test('só contabiliza passagens completas durante o combate normal', () => {
   const p = createBestiaryProgress(1);
   applyBestiaryEvents(p, [
